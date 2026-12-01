@@ -2,11 +2,18 @@ package com.homephoto.server.api
 
 import org.jetbrains.exposed.sql.DoubleColumnType
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
+import org.springframework.http.ResponseEntity
+import org.springframework.web.server.ResponseStatusException
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import kotlin.math.pow
+import java.nio.file.Files
+import java.nio.file.Path
 
 data class MapClusterDto(
     val lat: Double,            // 멤버 평균 좌표 = 핀 위치
@@ -22,7 +29,14 @@ data class MapClusterDto(
 /** 지도 뷰: 줌 레벨별 그리드 스냅 클러스터링. SQLite에 공간 인덱스가 없어 순수 SQL 집계로 처리. */
 @RestController
 @RequestMapping("/api/v1")
-class MapController {
+class MapController(@Value("\${homephoto.maps.browser-key-file:config/google-maps-browser.key}") private val browserKeyFile: Path) {
+
+    @GetMapping("/map/config")
+    fun config(): ResponseEntity<Map<String, String>> {
+        val key = if (Files.isReadable(browserKeyFile)) Files.readString(browserKeyFile).trim() else ""
+        if (key.isEmpty()) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Google 지도 키가 설정되지 않았어요.")
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(mapOf("browserKey" to key))
+    }
 
     @GetMapping("/map/clusters")
     fun clusters(

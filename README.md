@@ -57,7 +57,12 @@ IntelliJ에서 실행해도 됩니다. 설정은 `server/src/main/resources/appl
 |---|---|---|
 | `homephoto.storage-root` | `./data` | 사진·썸네일·DB가 쌓이는 위치 |
 | `homephoto.api-key` | `dev-key-change-me` | 클라이언트가 `X-Api-Key`로 보내야 하는 값 |
+| `homephoto.maps.browser-key-file` | `config/google-maps-browser.key` | 웹 지도에 사용할 Google Maps JavaScript API 키 파일. 서버 실행 폴더 기준 |
 | `homephoto.ffmpeg-path` | `./tools/ffmpeg.exe` | 동영상 썸네일·HEIC 변환용 |
+
+웹 지도는 로그인한 사용자가 지도를 열 때 Google Maps를 불러옵니다. 개발 환경에서는
+`server/config/google-maps-browser.key`에 브라우저용 키를 한 줄로 저장하세요.
+배포할 때는 서버 실행 폴더의 `config/`에 같은 파일을 둡니다. 키 파일은 Git과 JAR에서 제외됩니다.
 
 `ffmpeg.exe`는 용량(212MB) 때문에 저장소에 포함하지 않습니다. 새 환경에서는
 직접 받아 `server/tools/`에 넣으세요. 없으면 동영상 썸네일만 생성되지 않고 나머지는 정상 동작합니다.

@@ -20,12 +20,14 @@ async function run() {
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
   const url = `http://127.0.0.1:${port}`;
+  const mapsKeyFile = process.env.HOMEPHOTO_SMOKE_MAPS_KEY_FILE;
   const key = randomUUID();
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     ["PATH","SYSTEMROOT","WINDIR","USERPROFILE","TEMP","TMP","HOME","JAVA_HOME"].includes(name.toUpperCase())));
   const server = spawn(process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME,"bin","java") : "java",
     ["-Xmx512m","-jar",jar,"--server.address=127.0.0.1",`--server.port=${port}`,
       "--spring.config.location=classpath:/application.yml","--homephoto.storage-root=./data",
+      ...(mapsKeyFile ? [`--homephoto.maps.browser-key-file=${path.resolve(mapsKeyFile)}`] : []),
       `--homephoto.api-key=${key}`,"--homephoto.face.enabled=false","--homephoto.caption-search.enabled=false",
       "--homephoto.upload-buffer.min-free-gi-b=1","--homephoto.upload-buffer.min-free-percent=1"],
     {cwd:dir,env,windowsHide:true,stdio:["ignore","pipe","pipe"]});
@@ -62,15 +64,49 @@ async function run() {
     if (invalid.status !== 400) throw Error(`소수 인원 검증 실패 ${invalid.status}`);
     browser = await chromium.launch({...(process.env.TRAVEL_CHROMIUM ? {executablePath:process.env.TRAVEL_CHROMIUM} : {})});
     const page = await browser.newPage({viewport:{width:1366,height:900}});
-    await page.route("https://tile.openstreetmap.org/**",route => route.abort());
     const errors = [];
+    let sdkRequests = 0;
+    let loadedBasemap = false;
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (response.ok() && url.hostname.endsWith(".googleapis.com") &&
+          (/\/maps\/vt(?:\/|$)/.test(url.pathname) || /Get(?:VectorTile|MapImage)/.test(url.pathname))) loadedBasemap = true;
+    });
+    page.on("request", request => {
+      if (request.url().startsWith("https://maps.googleapis.com/maps/api/js?")) sdkRequests++;
+    });
+    page.on("console", message => {
+      const error = message.text().match(/Google Maps JavaScript API error:\s*(\w+)/);
+      if (error) errors.push(error[1]);
+    });
     page.on("pageerror", e => errors.push(e.message));
     page.on("dialog",d => d.accept());
     await page.goto(`${url}/?trip=list`);
+    expect((await page.request.get(`${url}/api/v1/map/config`)).status()).toBe(401);
     await page.locator("#key-input").fill(key);
     await page.locator("#login-form button").click();
     const root = page.locator("#travel-view");
     const click = text => root.getByRole("button",{name:text,exact:true}).click();
+    await expect(root.getByRole("button",{name:"＋ 새 여행",exact:true})).toBeVisible();
+    expect(sdkRequests).toBe(0);
+    const config = await page.request.get(`${url}/api/v1/map/config`);
+    expect(config.status()).toBe(mapsKeyFile ? 200 : 503);
+    if (mapsKeyFile) {
+      expect(config.headers()["cache-control"]).toContain("no-store");
+      await page.locator('[data-view="map"]').click();
+      await expect(page.locator("#map .gm-style")).toBeVisible({timeout:30000});
+      await page.locator("#map .photo-map-marker").first().click();
+      await expect.poll(() => loadedBasemap, {timeout:30000, message:"Google 기본 지도 타일 응답"}).toBe(true);
+      await expect(page.locator("#map-panel-items .cell").first()).toBeVisible();
+      await page.locator("#map-panel-close").click();
+      await page.locator('[data-view="timeline"]').click();
+      await page.locator(".day-journey-btn").first().click();
+      await page.locator("#day-map .photo-map-marker").first().click();
+      await expect(page.locator("#day-strip .just-viewed")).toHaveCount(1);
+      await page.locator("#day-viewer-close").click();
+      await page.locator('[data-view="travel"]').click();
+      expect(sdkRequests).toBe(1);
+    }
     await click("＋ 새 여행");
     await root.getByLabel("여행 제목").fill("브라우저 여행");
     await root.getByLabel("시작일").fill("2025-01-01");
@@ -106,7 +142,11 @@ async function run() {
     await expect(page.locator("#lightbox")).toBeVisible();
     await expect.poll(() => page.locator("#lb-content img").evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
     await page.locator("#lb-close").click();
-    await root.locator(".leaflet-marker-icon").first().click();
+    if (mapsKeyFile) await root.locator(".photo-map-marker").first().click();
+    else {
+      await root.locator("#tr-position summary").click();
+      await root.locator("#tr-position details button").first().click();
+    }
     await expect(page.locator("#lightbox")).toBeVisible().catch(async err => {
       throw Error(`${err.message}\n촬영 위치 화면: ${await root.locator("#tr-position").innerText()}\n${errors.join("\n")}`);
     });
@@ -116,7 +156,8 @@ async function run() {
     await click("여행 지도");
     await expect(root.getByRole("status")).toHaveText("GPS 사진 2장 · 촬영 좌표 2곳");
     await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(2);
-    await root.locator(".leaflet-marker-icon").first().click();
+    if (mapsKeyFile) await root.locator(".photo-map-marker").first().click();
+    else await root.getByRole("combobox",{name:"촬영 지점"}).selectOption("35,139");
     await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(1);
     await root.locator(".tr-location-results .tr-view-photo").click();
     await expect(page.locator("#lightbox")).toBeVisible();
@@ -229,6 +270,7 @@ async function run() {
     await click("이전 사진 묶음");
     await expect(root.locator(".tr-album-grid button")).toHaveCount(12);
     if (errors.length) throw Error(errors.join("\n"));
+    if (!mapsKeyFile) expect(sdkRequests).toBe(0);
     console.log("여행 UI 통과 · 데스크톱/모바일, 수동 매핑, 대시보드, 지도·촬영 지점 필터, 날짜별 감성 앨범·페이지·뷰어");
   } finally {
     if (browser) await browser.close();
@@ -238,4 +280,4 @@ async function run() {
       await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
   }
 }
-run().catch(e=>{console.error(e);process.exitCode=1;});
+run().catch(e=>{console.error(String(e.stack || e).replace(/AIza[0-9A-Za-z_-]{35}/g,"[maps key]"));process.exitCode=1;});

@@ -501,9 +501,10 @@ homePhotobackupPjt/
   높이는 100dvh(모바일 크롬 주소창 잘림 방지, vh 폴백)
 - **지도 뷰 (2026-08-14)**: 삼성 갤러리 스타일 — 줌 레벨별 사진 핀(대표 썸네일+개수 배지),
   핀 클릭 시 하단 썸네일 패널 슬라이드업, 썸네일 클릭 시 기존 라이트박스.
-  - 지도: **Leaflet 1.9.4 로컬 번들**(`static/vendor/leaflet/` — CDN 의존 배제) + OSM 타일.
+  - **Google Maps JavaScript API**를 웹 지도 화면들이 공유한다. 로그인 후 지도를 열 때
+    `/api/v1/map/config`에서 브라우저용 키를 받아 SDK를 로드한다.
     한국 중심 기본, 위치·줌 localStorage 저장, 최초 진입은 전체 클러스터로 fitBounds.
-    moveend 300ms 디바운스 + AbortController로 이전 요청 취소
+    지도 이동·확대가 끝난 뒤(idle) 300ms 디바운스 + AbortController로 이전 요청 취소
   - 클러스터링: **서버 그리드 스냅** — `GET /api/v1/map/clusters?zoom&minLat&maxLat&minLon&maxLon`
     (MapController). 셀 크기 `360°×88px/(256×2^zoom)`(화면상 핀 간격 일정),
     `CAST((gps_lat+90)/cell AS INT)` GROUP BY(+시프트로 floor 대체 — SQLite math 확장 미의존).
@@ -532,7 +533,7 @@ homePhotobackupPjt/
   일자 헤더("2026년 8월 12일 (수)")로 그룹핑. `state.lastGroup`이 월/일 키를 겸용,
   크기 변경으로 월↔일 경계를 넘으면 rerenderGrid()로 헤더 재구성. 정렬·커서는 불변
 - **하루 여정 뷰어 (2026-08-14)**: 일자 헤더 옆 타임라인 버튼 → 라이트박스식 전체 화면
-  오버레이(z-index 45). 상단은 Leaflet 지도에 그날 GPS 사진의 **시간순 번호 마커**,
+  오버레이(z-index 45). 상단은 Google 지도에 그날 GPS 사진의 **시간순 번호 마커**,
   하단은 시간 오름차순 썸네일 스트립(촬영 시각 라벨 + 지도 번호 배지). 마커 클릭 →
   스트립 해당 셀로 스크롤·강조.
   **마커·배지는 촬영자(백업 기기 device_id)별 색 구분** — 기기마다 색(DAY_ROUTE_COLORS

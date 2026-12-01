@@ -46,21 +46,24 @@ const travelViews = (() => {
     const stamps = new Map(photos.map(photo => [photo.id, photo]));
     const all = (await request(`/${id}/pins`)).filter(pin => stamps.has(pin.id));
     if (token !== travel.token()) return;
-    let groups, filtered, leaflet;
+    const canvas = document.createElement("div");
+    canvas.className = "tr-map";
+    stage.append(canvas);
+    let groups, filtered, map;
     const pageSize = 24;
     date.parentElement.after(button("전체 기간", () => { date.value = ""; filter(); }));
     date.onchange = () => { if (date.reportValidity()) filter(); };
     locations.onchange = () => {
       const group = groups.get(locations.value);
-      if (leaflet && group) leaflet.setView([group.lat, group.lon], Math.max(leaflet.getZoom(), 14));
-      if (leaflet && !group) leaflet.fitBounds([...groups.values()].map(g => [g.lat,g.lon]), {padding:[22,22],maxZoom:16});
+      if (map && group) {
+        map.setCenter({lat:group.lat,lng:group.lon});
+        map.setZoom(Math.max(map.getZoom(), 14));
+      }
+      if (map && !group) photoMaps.fit(map, [...groups.values()].map(g => ({lat:g.lat,lng:g.lon})), 16);
       showPhotos(0);
     };
 
-    function filter() {
-      travel.clearMap();
-      leaflet = null;
-      stage.replaceChildren();
+    async function filter() {
       filtered = date.value ? all.filter(pin => dayOf(stamps.get(pin.id)) === date.value) : all;
       groups = new Map();
       for (const pin of filtered) {
@@ -73,17 +76,15 @@ const travelViews = (() => {
       for (const g of groups.values()) locations.add(new Option(title(g), g.key));
       locations.disabled = !groups.size;
       status.textContent = groups.size ? `GPS 사진 ${filtered.length}장 · 촬영 좌표 ${groups.size}곳` : "위치 정보가 있는 여행 사진이 없어요.";
-      if (groups.size && typeof L !== "undefined") {
-        const canvas = document.createElement("div");
-        canvas.className = "tr-map";
-        stage.append(canvas);
-        leaflet = travel.drawMap(canvas, [...groups.values()], title, group => {
+      canvas.hidden = !groups.size;
+      showPhotos(0);
+      if (groups.size) {
+        map = await travel.drawMap(canvas, [...groups.values()], title, group => {
           locations.value = group.key;
           showPhotos(0);
           results.scrollIntoView({block:"nearest"});
         });
       }
-      showPhotos(0);
     }
     function showPhotos(page) {
       const pins = groups.get(locations.value)?.photos || filtered;

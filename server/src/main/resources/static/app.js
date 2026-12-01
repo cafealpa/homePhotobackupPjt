@@ -181,12 +181,7 @@ function switchView(view, options = {}) {
     state.items = [];
     state.cursor = null;
     state.reachedEnd = true; // 패널을 열기 전까지 loadMore가 돌지 않게
-    initMapOnce();
-    // 컨테이너가 화면에 보인 뒤 크기를 재계산해야 타일이 제대로 깔린다 (Leaflet 특성)
-    requestAnimationFrame(() => {
-      map.invalidateSize();
-      refreshClusters();
-    });
+    initMapOnce().catch(e => { if (state.view === "map") $("status").textContent = e.message; });
   } else if (view === "people") {
     $("grid").innerHTML = "";
     $("status").textContent = "";
@@ -542,32 +537,22 @@ new IntersectionObserver(
 ).observe($("top-sentinel"));
 
 // ── 지도 뷰 ───────────────────────────────────────────
-let map = null;           // Leaflet 인스턴스 (뷰 전환 시 파괴하지 않고 재사용)
-let markerLayer = null;
+let map = null;
+const clusterMarkers = [];
 let clustersAbort = null; // 팬/줌 연타 시 이전 클러스터 요청 취소용
 let mapRefreshTimer = null;
 
-function initMapOnce() {
-  if (map) return;
-  map = L.map("map");
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-  }).addTo(map);
-  markerLayer = L.layerGroup().addTo(map);
-
+async function initMapOnce() {
+  await photoMaps.load();
+  if (state.view !== "map") return;
+  if (map) { refreshClusters(); return; }
   const saved = JSON.parse(localStorage.getItem("mapView") || "null");
-  if (saved) {
-    map.setView([saved.lat, saved.lon], saved.zoom);
-  } else {
-    map.setView([36.5, 127.8], 7); // 한국 중심 기본
-    fitMapToData();                 // 최초 진입이면 사진이 있는 곳으로 이동
-  }
-
-  // 줌 후에도 moveend가 오므로 이 하나로 팬·줌 모두 커버된다
-  map.on("moveend", () => {
+  map = photoMaps.create($("map"), saved ? {center:{lat:saved.lat,lng:saved.lon}, zoom:saved.zoom} : {});
+  if (!saved) fitMapToData();
+  map.addListener("idle", () => {
+    if (state.view !== "map") return;
     const c = map.getCenter();
-    localStorage.setItem("mapView", JSON.stringify({ lat: c.lat, lon: c.lng, zoom: map.getZoom() }));
+    localStorage.setItem("mapView", JSON.stringify({ lat: c.lat(), lon: c.lng(), zoom: map.getZoom() }));
     clearTimeout(mapRefreshTimer);
     mapRefreshTimer = setTimeout(refreshClusters, 300);
   });
@@ -580,7 +565,9 @@ async function fitMapToData() {
       "/api/v1/map/clusters?zoom=0&minLat=-90&maxLat=90&minLon=-180&maxLon=180",
     )).json();
     if (clusters.length === 0) return;
-    map.fitBounds(L.latLngBounds(clusters.map((c) => [c.lat, c.lon])), { maxZoom: 12, padding: [48, 48] });
+    if (state.view === "map") photoMaps.fit(map, clusters.flatMap(c => [
+      {lat:c.minLat, lng:c.minLon}, {lat:c.maxLat, lng:c.maxLon},
+    ]), 12, 48);
   } catch (e) {
     console.error("fitMapToData failed", e);
   }
@@ -590,37 +577,33 @@ async function refreshClusters() {
   if (!map || state.view !== "map") return;
   clustersAbort?.abort();
   clustersAbort = new AbortController();
-  const bounds = map.getBounds().pad(0.2); // 패닝 여유분
-  const params = new URLSearchParams({
-    zoom: String(map.getZoom()),
-    minLat: String(Math.max(-90, bounds.getSouth())),
-    maxLat: String(Math.min(90, bounds.getNorth())),
-    minLon: String(Math.max(-180, bounds.getWest())),
-    maxLon: String(Math.min(180, bounds.getEast())),
-  });
+  const bounds = map.getBounds();
+  if (!bounds) return;
+  const {south,north,west,east} = bounds.toJSON();
+  const lonRanges = west <= east ? [[west, east]] : [[west, 180], [-180, east]];
+  const signal = clustersAbort.signal;
   let clusters;
   try {
-    clusters = await (await api(`/api/v1/map/clusters?${params}`, { signal: clustersAbort.signal })).json();
+    const parts = await Promise.all(lonRanges.map(async ([minLon, maxLon]) => {
+      const params = new URLSearchParams({zoom:Math.round(map.getZoom()), minLat:south, maxLat:north, minLon, maxLon});
+      return (await api(`/api/v1/map/clusters?${params}`, {signal})).json();
+    }));
+    if (signal.aborted || state.view !== "map") return;
+    clusters = parts.flat();
   } catch (e) {
     if (e.name !== "AbortError") console.error("refreshClusters failed", e);
     return;
   }
 
-  markerLayer.clearLayers(); // 화면당 수십 개 수준이라 diff 없이 전체 재생성으로 충분
+  photoMaps.clear(clusterMarkers);
   for (const c of clusters) {
     const countBadge = c.count > 1
       ? `<span class="map-pin-count">${c.count > 999 ? "999+" : c.count}</span>`
       : "";
-    const marker = L.marker([c.lat, c.lon], {
-      icon: L.divIcon({
-        className: "map-pin-wrap",
-        html: `<div class="map-pin"><img src="/api/v1/assets/${c.coverAssetId}/thumb?size=400" alt="">${countBadge}</div>`,
-        iconSize: [64, 72],
-        iconAnchor: [32, 68], // 꼬리 끝이 실제 좌표를 가리키도록
-      }),
-    });
-    marker.on("click", () => openMapPanel(c));
-    marker.addTo(markerLayer);
+    const content = document.createElement("div");
+    content.className = "map-pin";
+    content.innerHTML = `<img src="/api/v1/assets/${c.coverAssetId}/thumb?size=400" alt="">${countBadge}`;
+    clusterMarkers.push(photoMaps.pin(map, {lat:c.lat,lng:c.lon}, `사진 ${c.count}장`, () => openMapPanel(c), content));
   }
 }
 
@@ -691,24 +674,13 @@ new IntersectionObserver(
 // 라이트박스처럼 전체 화면 오버레이. 그날 사진을 시간 오름차순으로 불러와
 // state.items를 잠시 바꿔치기해 기존 라이트박스를 그대로 재사용한다 (닫을 때 복원).
 let dayMap = null;
-let dayMarkerLayer = null;
+const dayMarkers = [];
 let dayViewerOpen = false;
 let dayViewerMultiDay = false; // true = 주/월 여정 (스트립 라벨에 일자 포함)
 let dayViewerTruncated = false; // 상한 초과로 잘렸는지 (상태 표시용)
 let daySnapshot = null;   // { items, cursor, reachedEnd } — 열기 전 상태
 let dayLatLngs = [];
 const DAY_VIEWER_MAX = 2000; // 주/월 모드 안전 상한 (초과분은 최신순으로 잘림)
-
-function initDayMapOnce() {
-  if (dayMap) return;
-  dayMap = L.map("day-map");
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-  }).addTo(dayMap);
-  dayMarkerLayer = L.layerGroup().addTo(dayMap);
-  dayMap.setView([36.5, 127.8], 7);
-}
 
 async function openDayViewer(key) {
   const monthMode = /^\d{4}-\d{2}$/.test(key);
@@ -758,12 +730,17 @@ async function openDayViewer(key) {
   $("day-viewer-title").textContent =
     monthMode ? formatMonth(key) : weekMatch ? formatWeek(key) : formatDay(key);
   $("day-viewer").classList.remove("hidden");
-  initDayMapOnce();
   renderDayViewer();
-  requestAnimationFrame(() => {
-    dayMap.invalidateSize();
-    fitDayMap();
-  });
+  if (dayLatLngs.length) {
+    try {
+      await photoMaps.load();
+      if (!dayViewerOpen) return;
+      if (!dayMap) { dayMap = photoMaps.create($("day-map")); renderDayViewer(); }
+      fitDayMap();
+    } catch (e) {
+      if (dayViewerOpen) $("day-viewer-status").textContent += ` · ${e.message}`;
+    }
+  }
 }
 
 function closeDayViewer() {
@@ -786,9 +763,9 @@ function renderDayViewer() {
   const items = state.items;
   const hasGps = (a) => a.gpsLat != null && a.gpsLon != null && !(a.gpsLat === 0 && a.gpsLon === 0);
 
-  dayMarkerLayer.clearLayers();
+  photoMaps.clear(dayMarkers);
   const gpsItems = items.filter(hasGps);
-  dayLatLngs = gpsItems.map((a) => [a.gpsLat, a.gpsLon]); // fitBounds용 전체 좌표
+  dayLatLngs = gpsItems.map(a => ({lat:a.gpsLat,lng:a.gpsLon}));
 
   // 촬영자(기기)별 색 구분 — 지점 사이 직선은 실제 이동 경로가 아니라 오해를 줘서 긋지 않고,
   // 색과 시간순 번호만으로 각자의 동선을 따라가게 한다
@@ -805,22 +782,18 @@ function renderDayViewer() {
   for (const group of groups.values()) {
     group.items.forEach((asset, n) => {
       seqById.set(asset.id, { n: n + 1, color: group.color });
-      const marker = L.marker([asset.gpsLat, asset.gpsLon], {
-        icon: L.divIcon({
-          className: "day-marker-wrap",
-          html: `<div class="day-marker" style="background:${group.color}">${n + 1}</div>`,
-          iconSize: [26, 26],
-          iconAnchor: [13, 13],
-        }),
-      });
-      marker.on("click", () => {
+      if (!dayMap) return;
+      const content = document.createElement("div");
+      content.className = "day-marker";
+      content.style.background = group.color;
+      content.textContent = n + 1;
+      dayMarkers.push(photoMaps.pin(dayMap, {lat:asset.gpsLat,lng:asset.gpsLon}, `촬영 위치 ${n+1}`, () => {
         const cell = $("day-strip").querySelector(`.cell[data-index="${items.indexOf(asset)}"]`);
         if (!cell) return;
         cell.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
         cell.classList.add("just-viewed");
         setTimeout(() => cell.classList.remove("just-viewed"), 1600);
-      });
-      marker.addTo(dayMarkerLayer);
+      }, content));
     });
   }
 
@@ -884,7 +857,7 @@ function renderDayViewer() {
 
 function fitDayMap() {
   if (dayLatLngs.length === 0) return;
-  dayMap.fitBounds(L.latLngBounds(dayLatLngs).pad(0.2), { maxZoom: 15 });
+  if (dayMap) photoMaps.fit(dayMap, dayLatLngs, 15);
 }
 
 $("day-viewer-close").addEventListener("click", closeDayViewer);
@@ -2069,7 +2042,7 @@ function renderInfoPanel(asset) {
     dt.textContent = "위치";
     const dd = document.createElement("dd");
     const link = document.createElement("a");
-    link.href = `https://www.openstreetmap.org/?mlat=${asset.gpsLat}&mlon=${asset.gpsLon}#map=16/${asset.gpsLat}/${asset.gpsLon}`;
+    link.href = `https://www.google.com/maps/search/?api=1&query=${asset.gpsLat}%2C${asset.gpsLon}`;
     link.target = "_blank";
     link.rel = "noopener";
     link.textContent = `${asset.gpsLat.toFixed(5)}, ${asset.gpsLon.toFixed(5)}`;

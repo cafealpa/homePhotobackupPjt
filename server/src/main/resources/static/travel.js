@@ -29,7 +29,11 @@ const travel = (() => {
   function canLeave() {
     return !busy && (!dirty || confirm("저장하지 않은 여행 편집을 취소할까요?"));
   }
-  function clearMap() { if (map) { map.remove(); map = null; } }
+  const markers = [];
+  function clearMap() {
+    photoMaps.clear(markers);
+    if (map) { google.maps.event.clearInstanceListeners(map); map = null; }
+  }
   function setUrl(value) {
     const url = new URL(location.href);
     if (value) url.searchParams.set("trip", value);
@@ -245,10 +249,6 @@ const travel = (() => {
           if (token === dayEpoch) { state.items = [asset]; openLightbox(0); }
         } catch (e) { if (token === dayEpoch) position.querySelector("p").textContent = e.message; }
       }
-      if (typeof L === "undefined") {
-        pins.forEach(p => position.append(button(`${p.lat}, ${p.lon}`, () => viewPin(p))));
-        return;
-      }
       const canvas = document.createElement("div");
       canvas.className = "tr-map";
       position.append(canvas);
@@ -262,22 +262,18 @@ const travel = (() => {
       position.append(fallback);
     } catch (e) { if (token === dayEpoch) position.querySelector("p").textContent = e.message; }
   }
-  function drawMap(canvas, pins, title, select) {
-    clearMap();
-    map = L.map(canvas, {scrollWheelZoom:false});
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom:19
-    }).addTo(map);
-    map.fitBounds(pins.map(pin => [pin.lat,pin.lon]), {padding:[22,22],maxZoom:16});
+  async function drawMap(canvas, pins, title, select) {
+    try { await photoMaps.load(); }
+    catch (e) {
+      if (canvas.isConnected) canvas.textContent = e.message;
+      return null;
+    }
+    if (!canvas.isConnected || canvas.hidden) return null;
+    photoMaps.clear(markers);
+    if (!map || map.getDiv() !== canvas) map = photoMaps.create(canvas);
+    photoMaps.fit(map, pins.map(pin => ({lat:pin.lat,lng:pin.lon})), 16);
     for (const pin of pins) {
-      const label = title(pin);
-      const marker = L.marker([pin.lat,pin.lon], {title:label, alt:label}).addTo(map).on("click", () => select(pin));
-      // 스크롤 패널 안에서 포커스 이동으로 핀 클릭이 빗나가는 것을 방지한다.
-      marker.getElement().addEventListener("mousedown", e => {
-        e.stopPropagation();
-        e.preventDefault();
-        marker.getElement().focus({preventScroll:true});
-      });
+      markers.push(photoMaps.pin(map, {lat:pin.lat,lng:pin.lon}, title(pin), () => select(pin)));
     }
     return map;
   }

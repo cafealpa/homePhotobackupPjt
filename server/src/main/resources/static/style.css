@@ -1286,7 +1286,8 @@ body {
   flex: 1;
   min-height: 0;
   z-index: 0;
-  isolation: isolate; /* Leaflet 내부 z-index(400~700)가 라이트박스(50) 위로 새지 않게 격리 */
+  isolation: isolate;
+  --map-panel-height: min(280px, 42dvh);
 }
 #map {
   position: absolute;
@@ -1294,8 +1295,13 @@ body {
   background: #1a1a1a;
 }
 
-/* 사진 핀 (Leaflet divIcon) */
-.map-pin-wrap { background: none; border: none; }
+button.photo-map-marker, #travel-view button.photo-map-marker {
+  position:absolute; transform:translate(-50%, -100%); background:transparent; border:0; padding:0; cursor:pointer;
+}
+#travel-view button.photo-map-dot {
+  width:22px; height:22px; border:3px solid white; border-radius:50% 50% 50% 0; background:#3465bc;
+  transform:translate(-50%, -100%) rotate(-45deg); box-shadow:0 1px 4px #333;
+}
 .map-pin {
   position: relative;
   width: 64px;
@@ -1346,10 +1352,10 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 800; /* Leaflet 컨트롤(600대)보다 위 — isolation 덕에 이 값은 #map-view 안에서만 유효 */
+  z-index: 1;
   display: flex;
   flex-direction: column;
-  height: 280px;
+  height: var(--map-panel-height);
   background: rgba(20, 20, 20, 0.96);
   border-top: 1px solid #333;
   transition: transform 0.22s ease;
@@ -1361,6 +1367,7 @@ body {
   transform: none;
   pointer-events: auto;
 }
+#map-view:has(#map-panel.open) #map { bottom: var(--map-panel-height); }
 #map-panel-head {
   display: flex;
   align-items: center;
@@ -1389,7 +1396,7 @@ body {
 #map-panel-sentinel { height: 1px; }
 
 @media (max-width: 768px) {
-  #map-panel { height: 42dvh; }
+  #map-view { --map-panel-height: 42dvh; }
   #map-panel-items { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 2px; }
 }
 /* 인물 상세에서 사진을 보며 합칠 대상을 고르는 오른쪽 패널 */
