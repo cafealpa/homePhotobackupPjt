@@ -15,7 +15,7 @@ function install(context, start, end) {
 test('주차는 서버에서 먼저 제한하고 윤년의 마지막 날을 포함한다', async () => {
   const requests = [];
   const context = vm.createContext({
-    URLSearchParams, DAY_VIEWER_MAX: 2000, dayLatLngs: [], state: {}, formatWeek: s => s,
+    URLSearchParams, AbortController, state: {}, formatWeek: s => s,
     $: () => ({ classList: { remove() {} } }), cancelSelection() {}, renderDayViewer() {},
     api: async url => {
       const args = new URL(url, 'http://test').searchParams;
@@ -23,11 +23,35 @@ test('주차는 서버에서 먼저 제한하고 윤년의 마지막 날을 포�
       return { json: async () => ({ items: [{id: 1, takenAt: args.get('startDate')}], nextCursor: null }) };
     },
   });
-  install(context, 'async function openDayViewer', 'function closeDayViewer');
+  install(context, 'let dayMap = null;', 'const DAY_ROUTE_COLORS');
   await vm.runInContext("openDayViewer('2024-02-W1')", context);
   await vm.runInContext("openDayViewer('2024-02-W5')", context);
   assert.deepEqual(requests, [['2024-02-01','2024-02-07',null], ['2024-02-29','2024-02-29',null]]);
   assert.equal(context.state.items[0].id, 1);
+});
+
+test('여정 응답 역전·닫기 뒤에도 원래 목록과 커서를 복원한다', async () => {
+  const pending = [];
+  const state = {items: [{id: 99}], cursor: 'original', reachedEnd: false};
+  const context = vm.createContext({
+    URLSearchParams, AbortController, state, formatWeek: s => s,
+    $: () => ({classList: {remove() {}, add() {}}}), cancelSelection() {}, renderDayViewer() {},
+    api: () => new Promise(resolve => pending.push(id => resolve({json: async () => ({items: [{id}]})}))),
+  });
+  install(context, 'let dayMap = null;', 'const DAY_ROUTE_COLORS');
+  const open = n => vm.runInContext(`openDayViewer('2026-12-W${n}')`, context);
+  const first = open(1);
+  await open(1);
+  assert.equal(pending.length, 1);
+  const second = open(2);
+  pending[1](2); await second;
+  pending[0](1); await first;
+  assert.equal(state.items[0].id, 2);
+  const next = open(3); pending[2](3); await next;
+  const late = open(4);
+  vm.runInContext('closeDayViewer()', context);
+  pending[3](4); await late;
+  assert.deepEqual(state, {items: [{id: 99}], cursor: 'original', reachedEnd: false});
 });
 
 test('기기 이름 변경은 PUT 응답 하나로 캐시와 표시 이름을 갱신한다', async () => {

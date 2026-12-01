@@ -122,6 +122,21 @@ class PhotoSearchProcessTest {
         assertEquals(4, encoded)
         assertEquals(3L, service.status().indexedPhotos)
     }
+    @Test fun `full reconciliation acknowledges changed and deleted photos recorded before model installation`() {
+        service.scan() // 변경 추적은 시작됐지만 사진 모델은 아직 없다.
+        transaction(db) {
+            Assets.update({ Assets.id eq 1L }) { it[takenAt] = "2026-11-01T10:00:00" }
+            Faces.deleteWhere { id eq 2L }
+            Assets.deleteWhere { id eq 2L }
+        }
+        install()
+        service.scan()
+        assertEquals(2L, service.status().indexedPhotos)
+        assertTrue(PhotoIndexChanges.page(PhotoIndexChanges.Kind.PHOTO, 0).isEmpty())
+        service.scan()
+        assertEquals(0L, service.status().processed)
+    }
+
     @Test fun `acknowledging an old version preserves a later change to the same photo`() {
         install()
         service.scan()

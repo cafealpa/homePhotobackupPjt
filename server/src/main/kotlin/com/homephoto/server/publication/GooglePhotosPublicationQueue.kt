@@ -6,6 +6,7 @@ import com.homephoto.server.db.Assets
 import com.homephoto.server.db.GooglePhotosExistingFilenames as Names
 import com.homephoto.server.db.GooglePhotosPublications as P
 import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.statements.StatementType
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.springframework.stereotype.Service
@@ -182,29 +183,39 @@ class GooglePhotosPublicationQueue(private val props: AppProperties, private val
     }
 
     /** 원본 삭제를 외부 요청에 묶지 않는다. 생성 중/결과 불명/완료 이력은 중복 방지를 위해 유지한다. */
-    fun cancelInactive(id: Long) { cancel(id, "ASSET_INACTIVE") }
-    fun cancel(id: Long): Boolean = cancel(id, "CANCELLED_BY_USER")
+    fun cancelInactive(id: Long) { cancelInactive(listOf(id)) }
+    fun cancelInactive(ids: List<Long>) { cancel(ids, "ASSET_INACTIVE") }
+    fun cancel(id: Long): Boolean = cancel(listOf(id), "CANCELLED_BY_USER") > 0
     fun cancelExcluded(): Int {
         val ids = transaction {
             (P innerJoin Assets).join(Names, JoinType.INNER, Assets.originalFilename, Names.filename).select(P.assetId)
                 .where { P.status inList listOf("PENDING", "PREPARING_METADATA", "UPLOADING", "READY_TO_CREATE", "FAILED", "AUTH_REQUIRED") }
                 .map { it[P.assetId] }
         }
-        return ids.count { cancel(it, "FILENAME_ALREADY_IN_GOOGLE") }
+        return ids.chunked(500).sumOf { cancel(it, "FILENAME_ALREADY_IN_GOOGLE") }
     }
-    private fun cancel(id: Long, reason: String): Boolean {
-        val result = transaction {
-            val row = P.selectAll().where { P.assetId eq id }.firstOrNull() ?: return@transaction false to null
-            val changed = P.update({ (P.assetId eq id) and (P.status inList listOf("PENDING", "PREPARING_METADATA", "UPLOADING", "READY_TO_CREATE", "FAILED", "AUTH_REQUIRED")) }) {
+    private fun cancel(ids: List<Long>, reason: String): Int {
+        if (ids.isEmpty()) return 0
+        val (count, paths) = transaction {
+            val statuses = listOf("PENDING", "PREPARING_METADATA", "UPLOADING", "READY_TO_CREATE", "FAILED", "AUTH_REQUIRED")
+            val cancellable = (P.assetId inList ids) and (P.status inList statuses)
+            val rows = P.select(P.renditionPath).where { cancellable }.toList()
+            if (rows.isEmpty()) return@transaction 0 to emptyList<String>()
+            val changed = P.update({ cancellable }) {
                 it[status] = "CANCELLED"; it[leaseId] = null; it[uploadToken] = null; it[tokenCreatedAt] = null
                 it[renditionPath] = null; it[lastError] = reason; it[updatedAt] = now()
-            } > 0
-            changed to if (changed) row[P.renditionPath]?.let(Path::of) else null
+            }
+            changed to rows.mapNotNull { it[P.renditionPath] }
         }
-        val path = result.second
-        if (path != null && path.toAbsolutePath().normalize().parent == props.uploadTmpDir.resolve("google-photos").toAbsolutePath().normalize())
-            runCatching { Files.deleteIfExists(path); Files.deleteIfExists(GooglePhotosResumableUpload.sessionPath(path)) }
-        return result.first
+        val directory = props.uploadTmpDir.resolve("google-photos").toAbsolutePath().normalize()
+        for (name in paths) runCatching {
+            val path = Path.of(name)
+            if (path.toAbsolutePath().normalize().parent == directory) {
+                Files.deleteIfExists(path)
+                Files.deleteIfExists(GooglePhotosResumableUpload.sessionPath(path))
+            }
+        }
+        return count
     }
 
     fun retry(id: Long): Boolean = transaction {

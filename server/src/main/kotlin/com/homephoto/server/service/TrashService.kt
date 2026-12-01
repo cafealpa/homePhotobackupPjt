@@ -76,11 +76,41 @@ class TrashService(
         true
     } ?: false
 
-    fun trashSelection(ids: List<Long>): List<Long> = ids.filterNot { id ->
-        try { trash(id, acceptAlreadyTrashed = true) }
-        catch (e: Exception) {
-            log.warn("선택 항목 휴지통 이동 실패: asset={}", id, e)
-            false
+    fun trashSelection(ids: List<Long>): List<Long> = ids.distinct().chunked(50).flatMap { batch ->
+        try {
+            trashBatch(batch)
+        } catch (e: Exception) {
+            // 한 행의 DB 오류로 전체가 롤백되면 항목별로 재시도해 실제 실패 ID만 응답한다.
+            log.warn("휴지통 일괄 이동 재시도 ({}건)", batch.size, e)
+            batch.filterNot { id ->
+                try { trash(id, acceptAlreadyTrashed = true) }
+                catch (failure: Exception) { log.warn("휴지통 이동 실패: asset={}", id, failure); false }
+            }
+        }
+    }
+
+    private fun trashBatch(ids: List<Long>): List<Long> {
+        val hashes = transaction {
+            Assets.select(Assets.id, Assets.hash).where { Assets.id inList ids }.associate { it[Assets.id] to it[Assets.hash] }
+        }
+        return locks.withHashes(hashes.values) {
+            val (present, moved) = transaction {
+                val rows = Assets.select(Assets.id, Assets.hash, Assets.deletedAt).where { Assets.id inList ids }
+                    .filter { hashes[it[Assets.id]] == it[Assets.hash] }
+                val active = rows.filter { it[Assets.deletedAt] == null }.map { it[Assets.id] }
+                if (active.isNotEmpty()) Assets.update({ Assets.id inList active }) {
+                    it[deletedAt] = LocalDateTime.now().format(AssetIngestService.ISO)
+                }
+                rows.map { it[Assets.id] }.toSet() to active
+            }
+            try {
+                publications?.cancelInactive(moved)
+            } catch (e: Exception) {
+                log.warn("일괄 이동 후 게시 정리 재시도", e)
+                moved.forEach { id -> runCatching { publications?.cancelInactive(id) }
+                    .onFailure { log.warn("게시 정리 실패: asset={}", id, it) } }
+            }
+            ids.filterNot { it in present }
         }
     }
 

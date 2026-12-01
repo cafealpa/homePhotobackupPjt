@@ -177,27 +177,29 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
     }
     private fun <T> scanPages(
         kind: PhotoIndexChanges.Kind, store: LocalVectorIndex,
-        load: (Long, List<Long>?) -> Map<Long, T>, index: (Long, T) -> Unit,
+        load: (List<Long>) -> Map<Long, T>, index: (Long, T) -> Unit,
     ) {
         val last = reconciledAt[kind]
         val full = last == null || System.nanoTime() - last >= TimeUnit.DAYS.toNanos(1)
         val seen = if (full) HashSet<Long>() else null
         var after = 0L
         while (!stopped()) {
-            val changes = if (full) emptyMap() else PhotoIndexChanges.page(kind, after)
-            if (!full && changes.isEmpty()) return
-            val rows = load(after, if (full) null else changes.keys.toList())
-            val ids = if (full) rows.keys else changes.keys
-            val completed = changes.toMutableMap()
+            val versions = if (full) PhotoIndexChanges.fullPage(kind, after) else PhotoIndexChanges.page(kind, after)
+            if (versions.isEmpty()) break
+            val ids = versions.keys.toList()
+            val rows = load(ids)
+            val completed = mutableMapOf<Long, Long>()
             for (id in ids) {
                 if (stopped()) return
-                seen?.add(id)
                 try {
                     val row = rows[id]
-                    if (row == null) store.delete(id) else index(id, row)
+                    if (row == null) store.delete(id) else {
+                        seen?.add(id)
+                        index(id, row)
+                    }
+                    versions[id]?.let { completed[id] = it }
                 } catch (e: Exception) {
                     itemFailed(if (kind == PhotoIndexChanges.Kind.FACE) "얼굴" else "사진", id, e)
-                    completed.remove(id)
                     if (full) PhotoIndexChanges.retry(kind, id)
                 }
                 processed++
@@ -205,27 +207,24 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
             }
             store.commit()
             PhotoIndexChanges.acknowledge(kind, completed)
-            if (ids.size < 100) {
-                if (seen != null && !stopped()) {
-                    store.retain(seen)
-                    store.commit()
-                    reconciledAt[kind] = System.nanoTime()
-                }
-                return
-            }
-            after = ids.max()
+            if (ids.size < 100) break
+            after = ids.last()
+        }
+        if (seen != null && !stopped()) {
+            store.retain(seen)
+            store.commit()
+            reconciledAt[kind] = System.nanoTime()
         }
     }
 
     private fun scanFaces() {
         data class Face(val asset: Long, val bytes: ByteArray?)
         val store = faces!!
-        scanPages(PhotoIndexChanges.Kind.FACE, store, { after, ids ->
+        scanPages(PhotoIndexChanges.Kind.FACE, store, { ids ->
             transaction {
                 Faces.innerJoin(Assets).select(Faces.id, Faces.assetId, Faces.hidden, Faces.embedding,
                     Assets.deletedAt, Assets.purgedAt, Assets.sourceTag, Assets.mediaType)
-                    .where { if (ids == null) Faces.id greater after else Faces.id inList ids }
-                    .orderBy(Faces.id).limit(100).associate {
+                    .where { Faces.id inList ids }.associate {
                         it[Faces.id] to Face(it[Faces.assetId], if (active(it) && !it[Faces.hidden]) it[Faces.embedding].bytes else null)
                     }
             }
@@ -245,12 +244,11 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
     private fun scanPhotos() {
         data class Photo(val hash: String, val takenAt: String?, val active: Boolean)
         val store = photos!!
-        scanPages(PhotoIndexChanges.Kind.PHOTO, store, { after, ids ->
+        scanPages(PhotoIndexChanges.Kind.PHOTO, store, { ids ->
             transaction {
                 Assets.select(Assets.id, Assets.hash, Assets.takenAt, Assets.deletedAt, Assets.purgedAt,
                     Assets.sourceTag, Assets.mediaType)
-                    .where { if (ids == null) Assets.id greater after else Assets.id inList ids }
-                    .orderBy(Assets.id).limit(100).associate {
+                    .where { Assets.id inList ids }.associate {
                         it[Assets.id] to Photo(it[Assets.hash], it[Assets.takenAt], active(it))
                     }
             }

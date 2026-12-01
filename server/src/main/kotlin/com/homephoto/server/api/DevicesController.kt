@@ -2,6 +2,8 @@ package com.homephoto.server.api
 
 import com.homephoto.server.db.Assets
 import com.homephoto.server.db.Devices
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
 import org.jetbrains.exposed.sql.count
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
@@ -24,11 +26,13 @@ data class RenameDeviceRequest(val name: String)
 @RequestMapping("/api/v1/devices")
 class DevicesController {
 
+    private fun visible() = Assets.deletedAt.isNull() and Assets.purgedAt.isNull() and Assets.sourceTag.isNull()
+
     @GetMapping
     fun list(@RequestParam(defaultValue = "false") includeCovers: Boolean = false): List<DeviceDto> = transaction {
         val cnt = Assets.id.count()
         val counts: Map<String?, Long> = Assets.select(Assets.deviceId, cnt)
-            .where { Assets.deviceId.isNotNull() }
+            .where { visible() and Assets.deviceId.isNotNull() }
             .groupBy(Assets.deviceId)
             .associate { it[Assets.deviceId] to it[cnt] }
 
@@ -57,7 +61,7 @@ class DevicesController {
         return transaction {
             val updated = Devices.update({ Devices.id eq id }) { it[Devices.name] = name }
             if (updated == 0) throw ResponseStatusException(HttpStatus.NOT_FOUND, "device $id not found")
-            val cnt = Assets.selectAll().where { Assets.deviceId eq id }.count()
+            val cnt = Assets.selectAll().where { visible() and (Assets.deviceId eq id) }.count()
             DeviceDto(id = id, name = name, assetCount = cnt)
         }
     }

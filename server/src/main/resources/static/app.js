@@ -449,7 +449,7 @@ async function loadMore() {
       for (const [k, v] of Object.entries(state.mapBounds)) params.set(k, String(v));
     }
     const page = await (await api(`/api/v1/assets?${params}`)).json();
-    if (gen !== state.loadGen) return; // 그 사이 뷰가 바뀌었거나 다시 로드됨 — 늦은 응답은 버린다
+    if (gen !== state.loadGen || dayViewerOpen) return; // 그 사이 뷰가 바뀌었거나 다시 로드됨 — 늦은 응답은 버린다
     const startIndex = state.items.length;
     state.items.push(...page.items);
     state.cursor = page.nextCursor;
@@ -483,14 +483,14 @@ async function loadMore() {
 
 /** 최신 방향(위로) 한 페이지 — 연도 점프로 그리드 맨 위가 최신 끝이 아닐 때만 동작 */
 async function loadNewer() {
-  if (state.loadingNewer || state.reachedStart || !state.prevCursor || state.items.length === 0) return;
+  if (dayViewerOpen || state.loadingNewer || state.reachedStart || !state.prevCursor || state.items.length === 0) return;
   if (state.view !== "timeline") return;
   state.loadingNewer = true;
   const gen = state.loadGen;
   try {
     const params = new URLSearchParams({ limit: "200", after: state.prevCursor });
     const page = await (await api(`/api/v1/assets?${params}`)).json();
-    if (gen !== state.loadGen) return;
+    if (gen !== state.loadGen || dayViewerOpen) return;
     state.prevCursor = page.prevCursor;
     if (!page.prevCursor) state.reachedStart = true;
     prependItems(page.items);
@@ -678,11 +678,16 @@ const dayMarkers = [];
 let dayViewerOpen = false;
 let dayViewerMultiDay = false; // true = 주/월 여정 (스트립 라벨에 일자 포함)
 let dayViewerTruncated = false; // 상한 초과로 잘렸는지 (상태 표시용)
+let dayRequest = null;
 let daySnapshot = null;   // { items, cursor, reachedEnd } — 열기 전 상태
 let dayLatLngs = [];
 const DAY_VIEWER_MAX = 2000; // 주/월 모드 안전 상한 (초과분은 최신순으로 잘림)
 
 async function openDayViewer(key) {
+  if (dayRequest?.key === key) return;
+  dayRequest?.controller.abort();
+  const request = new AbortController();
+  dayRequest = { key, controller: request };
   const monthMode = /^\d{4}-\d{2}$/.test(key);
   const weekMatch = key.match(/^(\d{4}-\d{2})-W(\d)$/);
   let items = [];
@@ -701,7 +706,8 @@ async function openDayViewer(key) {
     let cursor = null;
     do {
       if (cursor) params.set("cursor", cursor);
-      const page = await (await api(`/api/v1/assets?${params}`)).json();
+      const page = await (await api(`/api/v1/assets?${params}`, { signal: request.signal })).json();
+      if (request.signal.aborted) return;
       items.push(...page.items);
       cursor = page.nextCursor;
       if (cursor && items.length >= DAY_VIEWER_MAX) {
@@ -712,12 +718,14 @@ async function openDayViewer(key) {
 
     items.reverse(); // 서버는 최신순 → 여정은 시간 오름차순
   } catch (e) {
+    if (request.signal.aborted) return;
+    dayRequest = null;
     alert(`사진을 불러오지 못했습니다: ${e.message}`);
     return;
   }
-  if (items.length === 0) return;
+  if (items.length === 0) { dayRequest = null; return; }
   cancelSelection();
-  daySnapshot = { items: state.items, cursor: state.cursor, reachedEnd: state.reachedEnd };
+  daySnapshot ??= { items: state.items, cursor: state.cursor, reachedEnd: state.reachedEnd };
   state.items = items;
   state.cursor = null;
   state.reachedEnd = true; // 라이트박스 끝 근처 loadMore가 조용히 no-op 되도록
@@ -731,16 +739,18 @@ async function openDayViewer(key) {
   if (dayLatLngs.length) {
     try {
       await photoMaps.load();
-      if (!dayViewerOpen) return;
+      if (request.signal.aborted) return;
       if (!dayMap) { dayMap = photoMaps.create($("day-map")); renderDayViewer(); }
       fitDayMap();
     } catch (e) {
-      if (dayViewerOpen) $("day-viewer-status").textContent += ` · ${e.message}`;
+      if (!request.signal.aborted) $("day-viewer-status").textContent += ` · ${e.message}`;
     }
   }
 }
 
 function closeDayViewer() {
+  dayRequest?.controller.abort();
+  dayRequest = null;
   if (!dayViewerOpen) return;
   dayViewerOpen = false;
   $("day-viewer").classList.add("hidden");
@@ -2239,7 +2249,7 @@ document.addEventListener("keydown", (e) => {
     cancelMerge();
     return;
   }
-  if (e.key === "Escape" && dayViewerOpen && state.lightboxIndex === null) {
+  if (e.key === "Escape" && (dayViewerOpen || dayRequest) && state.lightboxIndex === null) {
     closeDayViewer();
     return;
   }
@@ -3106,7 +3116,7 @@ function handleBack() {
   if (!$("person-picker").classList.contains("hidden")) { closePersonPicker(); return true; }
   if (state.lightboxIndex !== null) { closeLightbox(); return true; }
   if (!$("person-merge-panel").classList.contains("hidden")) { closePersonMergePanel(); return true; }
-  if (dayViewerOpen) { closeDayViewer(); return true; }
+  if (dayViewerOpen || dayRequest) { closeDayViewer(); return true; }
   if (state.selecting) { cancelSelection(); return true; }
   if (state.mergeSource !== null) { cancelMerge(); return true; }
   if (state.view === "map" && state.mapBounds) { closeMapPanel(); return true; }

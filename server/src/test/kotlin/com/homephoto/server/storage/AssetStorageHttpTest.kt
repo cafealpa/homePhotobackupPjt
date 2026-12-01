@@ -133,6 +133,23 @@ class AssetStorageHttpTest {
         assertEquals(listOf(first), range("2024-02-01", "2024-02-29"))
     }
 
+    @Test fun `a rejected row in a bulk trash request does not roll back its neighbours`() {
+        val blocked = create()
+        val movable = create(jpeg + byteArrayOf(1))
+        transaction(db) {
+            exec("""CREATE TRIGGER reject_one_trash BEFORE UPDATE OF deleted_at ON assets
+                WHEN OLD.id=$blocked BEGIN SELECT RAISE(ABORT, 'test row'); END""")
+        }
+        try {
+            val body = mapper.writeValueAsBytes(mapOf("assetIds" to listOf(blocked, movable)))
+            val result = request("POST", "/api/v1/assets/trash", body, "application/json")
+            assertEquals(200, result.statusCode())
+            assertEquals(listOf(blocked), mapper.readTree(result.body())["failed"].map { it.asLong() })
+            assertNull(row(blocked)[Assets.deletedAt])
+            assertNotNull(row(movable)[Assets.deletedAt])
+        } finally { transaction(db) { exec("DROP TRIGGER reject_one_trash") } }
+    }
+
     @Test fun `queued HTTP upload is accepted while archive is offline and later stored`() {
         val offline = directory.resolve("queued-offline-archive")
         Files.move(archive, offline)

@@ -6,6 +6,7 @@ import com.homephoto.server.api.toAssetDto
 import com.homephoto.server.db.*
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.statements.StatementType
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
@@ -35,21 +36,49 @@ internal data class FamilyPeriod(val kind: String, val start: LocalDate, val end
 class FamilyAlbumService(private val assets: AssetQueryService) {
     fun home(today: LocalDate = LocalDate.now(ZoneId.of("Asia/Seoul"))): FamilyAlbumHome = transaction {
         val current = period("WEEKLY", today.toString())
-        val recent = photos(FamilyPeriod("TOGETHER", today.minusDays(29), today))
-        val savedRows = Albums.selectAll().where { Albums.storyKind.isNotNull() }
-            .orderBy(Albums.periodStart to SortOrder.DESC).limit(20).toList()
-        FamilyAlbumHome(
-            weekly = listOf(current, current.copy(start = current.start.minusWeeks(1), end = current.end.minusWeeks(1)))
-                .map { p -> summary(p, photos(p), saved(p)) },
-            together = recent.groupBy { it.takenAt.take(10) }.entries
-                .filter { (_, rows) -> rows.mapNotNull { it.deviceId }.distinct().size >= 2 }
-                .sortedByDescending { it.key }.take(8)
-                .map { (date, rows) -> val p = period("TOGETHER", date); summary(p, rows, saved(p)) },
-            saved = savedRows.map { row ->
-                val p = period(row[Albums.storyKind]!!, row[Albums.periodStart]!!)
-                summary(p, photos(p), row)
-            },
-        )
+        val weekly = listOf(current, current.copy(start = current.start.minusWeeks(1), end = current.end.minusWeeks(1)))
+        val together = exec("""
+            SELECT substr(a.taken_at,1,10) AS day FROM assets a
+            WHERE $ACTIVE_PHOTO AND a.taken_at>=? AND a.taken_at<?
+            GROUP BY day HAVING COUNT(DISTINCT a.device_id)>=2 ORDER BY day DESC LIMIT 8
+        """.trimIndent(), args = listOf(today.minusDays(29), today.plusDays(1)).map { TextColumnType() to it.toString() }) { rows ->
+            buildList { while (rows.next()) add(period("TOGETHER", rows.getString(1))) }
+        }.orEmpty()
+        val saved = Albums.select(Albums.storyKind, Albums.periodStart).where { Albums.storyKind.isNotNull() }
+            .orderBy(Albums.periodStart to SortOrder.DESC, Albums.id to SortOrder.DESC).limit(20)
+            .map { period(it[Albums.storyKind]!!, it[Albums.periodStart]!!) }
+        val summaries = homeSummaries((weekly + together + saved).distinct())
+        FamilyAlbumHome(weekly.map(summaries::getValue), together.map(summaries::getValue), saved.map(summaries::getValue))
+    }
+
+    private fun Transaction.homeSummaries(periods: List<FamilyPeriod>): Map<FamilyPeriod, FamilyAlbumSummary> {
+        val values = periods.indices.joinToString(",") { "($it,?,?,?)" }
+        val args = periods.flatMap { listOf(it.kind, it.start.toString(), it.end.plusDays(1).toString()) }
+        // 저장 앨범은 사용자가 정한 순서, 추천 앨범은 recommend()의 첫 선택과 같은 기준을 쓴다.
+        return exec("""
+            WITH periods(n,kind,start,until) AS (VALUES $values)
+            SELECT p.n, al.id, al.name, COUNT(a.id), COUNT(DISTINCT a.device_id),
+                CASE WHEN al.id IS NULL THEN (
+                    SELECT a.id FROM assets a WHERE $ACTIVE_PHOTO AND a.taken_at>=p.start AND a.taken_at<p.until
+                    ORDER BY a.favorite DESC,a.taken_at,a.id LIMIT 1
+                ) ELSE (
+                    SELECT a.id FROM album_assets aa JOIN assets a ON a.id=aa.asset_id
+                    WHERE aa.album_id=al.id AND a.deleted_at IS NULL AND a.purged_at IS NULL AND a.source IS NULL
+                    ORDER BY aa.position,aa.id LIMIT 1
+                ) END
+            FROM periods p LEFT JOIN albums al ON al.story_kind=p.kind AND al.period_start=p.start
+            LEFT JOIN assets a ON $ACTIVE_PHOTO AND a.taken_at>=p.start AND a.taken_at<p.until
+            GROUP BY p.n,al.id
+        """.trimIndent(), args = args.map { TextColumnType() to it }, explicitStatementType = StatementType.SELECT) { rows ->
+            buildMap {
+                while (rows.next()) {
+                    val p = periods[rows.getInt(1)]
+                    val albumId = rows.getLong(2).takeUnless { rows.wasNull() }
+                    val cover = rows.getLong(6).takeUnless { rows.wasNull() }
+                    put(p, p.summary(albumId, rows.getString(3), cover, rows.getInt(4), rows.getInt(5)))
+                }
+            }
+        }.orEmpty()
     }
 
     fun detail(kind: String, date: String): FamilyAlbumDetail = transaction {
@@ -58,7 +87,9 @@ class FamilyAlbumService(private val assets: AssetQueryService) {
         val saved = saved(p)
         val selected = if (saved == null) resolve(recommend(rows)) else savedPhotos(saved[Albums.id])
         val deviceNames = Devices.selectAll().associate { it[Devices.id] to it[Devices.name] }
-        FamilyAlbumDetail(summary(p, rows, saved, selected), saved?.get(Albums.note) ?: "", saved?.get(Albums.revision) ?: 0,
+        val summary = p.summary(saved?.get(Albums.id), saved?.get(Albums.name), selected.firstOrNull()?.id,
+            rows.size, rows.mapNotNull { it.deviceId }.distinct().size)
+        FamilyAlbumDetail(summary, saved?.get(Albums.note) ?: "", saved?.get(Albums.revision) ?: 0,
             selected, rows.groupBy { it.deviceId }.map { (id, group) ->
                 FamilyDevice(id, if (id == null) "기기 정보 없음" else deviceNames[id] ?: "등록된 기기", group.size)
             }.sortedByDescending { it.count })
@@ -118,15 +149,14 @@ class FamilyAlbumService(private val assets: AssetQueryService) {
         return ids.mapNotNull(byId::get)
     }
 
-    private fun summary(p: FamilyPeriod, rows: List<FamilyPhoto>, saved: ResultRow?,
-                        selected: List<AssetDto>? = saved?.let { savedPhotos(it[Albums.id]) }): FamilyAlbumSummary {
-        val defaultTitle = if (p.kind == "WEEKLY") "${p.start.monthValue}월 ${p.start.dayOfMonth}일부터, 우리 가족" else "${p.start.monthValue}월 ${p.start.dayOfMonth}일, 함께 찍은 하루"
-        return FamilyAlbumSummary(p.kind, p.start.toString(), p.end.toString(), saved?.get(Albums.name) ?: defaultTitle,
-            saved?.get(Albums.id), selected?.firstOrNull()?.id ?: if (saved == null) recommend(rows).firstOrNull() else null,
-            rows.size, rows.mapNotNull { it.deviceId }.distinct().size)
+    private fun FamilyPeriod.summary(albumId: Long?, name: String?, cover: Long?, count: Int, devices: Int): FamilyAlbumSummary {
+        val title = name ?: if (kind == "WEEKLY") "${start.monthValue}월 ${start.dayOfMonth}일부터, 우리 가족"
+            else "${start.monthValue}월 ${start.dayOfMonth}일, 함께 찍은 하루"
+        return FamilyAlbumSummary(kind, start.toString(), end.toString(), title, albumId, cover, count, devices)
     }
 
     companion object {
+        private const val ACTIVE_PHOTO = "a.deleted_at IS NULL AND a.purged_at IS NULL AND a.source IS NULL AND a.media_type='PHOTO'"
         internal fun period(kind: String, date: String): FamilyPeriod {
             require(kind in setOf("WEEKLY", "TOGETHER")) { "지원하지 않는 앨범 종류예요." }
             val parsed = try { LocalDate.parse(date) } catch (_: java.time.DateTimeException) { throw IllegalArgumentException("날짜는 YYYY-MM-DD 형식으로 입력해 주세요.") }

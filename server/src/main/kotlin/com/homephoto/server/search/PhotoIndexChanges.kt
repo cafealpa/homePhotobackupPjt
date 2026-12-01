@@ -33,6 +33,21 @@ internal object PhotoIndexChanges {
         }.orEmpty()
     }
 
+    fun fullPage(kind: Kind, after: Long) = transaction {
+        val source = if (kind == Kind.PHOTO) "assets" else "faces"
+        exec("""
+            SELECT page.id,changes.version FROM (
+                SELECT id FROM $source WHERE id>$after
+                UNION SELECT id FROM ${kind.table} WHERE id>$after
+                ORDER BY id LIMIT 100
+            ) page LEFT JOIN ${kind.table} changes ON changes.id=page.id ORDER BY page.id
+        """.trimIndent()) { rows ->
+            buildMap {
+                while (rows.next()) put(rows.getLong(1), rows.getLong(2).takeUnless { rows.wasNull() })
+            }
+        }.orEmpty()
+    }
+
     fun retry(kind: Kind, id: Long) = transaction {
         exec("INSERT OR IGNORE INTO ${kind.table}(id,version) VALUES($id,1)")
         Unit

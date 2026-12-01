@@ -50,6 +50,8 @@ class FamilyAlbumTest {
         val devices = DevicesController()
         assertTrue(devices.list().all { it.coverAssetId == null })
         val byId = devices.list(includeCovers = true).associateBy { it.id }
+        assertEquals(2L, byId.getValue("a").assetCount)
+        assertEquals(2L, devices.rename("a", RenameDeviceRequest("폰")).assetCount)
         assertEquals(latest, byId.getValue("a").coverAssetId)
         assertNull(byId.getValue("empty").coverAssetId)
     }
@@ -74,6 +76,9 @@ class FamilyAlbumTest {
         photo("late", "2026-10-05")
         val read = service.detail("WEEKLY", "2026-10-05")
         assertEquals(listOf(b, a), read.selected.map { it.id }); assertEquals("산책했어요", read.note)
+        val home = service.home(LocalDate.parse("2026-10-07"))
+        assertEquals(read.summary, home.weekly.first())
+        assertEquals(read.summary, home.saved.single())
         assertEquals(3, read.summary.photoCount); assertEquals(1, read.revision)
         assertEquals(409, assertFailsWith<ResponseStatusException> {
             service.save("WEEKLY", "2026-10-05", SaveFamilyAlbum("stale", assetIds = listOf(a)))

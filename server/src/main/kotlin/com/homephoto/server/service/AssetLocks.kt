@@ -7,6 +7,15 @@ import org.springframework.stereotype.Component
 class AssetLocks {
     private val stripes = Array(256) { Any() }
 
+    private fun stripe(hash: String) = (hash.hashCode() and Int.MAX_VALUE) % stripes.size
+
+    fun <T> withHashes(hashes: Collection<String>, action: () -> T): T {
+        val indices = hashes.map(::stripe).distinct().sorted()
+        fun lockAt(i: Int): T = if (i == indices.size) action()
+            else synchronized(stripes[indices[i]]) { lockAt(i + 1) }
+        return lockAt(0)
+    }
+
     fun <T> withHash(hash: String, action: () -> T): T =
-        synchronized(stripes[(hash.hashCode() and Int.MAX_VALUE) % stripes.size], action)
+        synchronized(stripes[stripe(hash)], action)
 }
