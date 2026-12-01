@@ -61,14 +61,24 @@ function renderPeople(people) {
   $("person").replaceChildren(...options);
   $("person").value = clusterId;
 }
+let lastResultKey, lastPeopleRevision, searchRefreshAt = 0;
 async function refresh() {
   clearTimeout(timer);
   if (loading || document.hidden || $("login").open) return;
   loading = true;
   const current = generation;
   try {
+    const status = await api("/api/v1/admin/captions/status");
+    if (current !== generation || document.hidden) return;
     const personQuery = clusterId ? `&clusterId=${encodeURIComponent(clusterId)}` : "";
-    const [status, data, people] = await Promise.all([api("/api/v1/admin/captions/status"), api(`/api/v1/admin/captions?filter=${filter}&page=${page}&q=${encodeURIComponent(query)}${personQuery}`), api("/api/v1/faces/clusters")]);
+    const url = `/api/v1/admin/captions?filter=${filter}&page=${page}&q=${encodeURIComponent(query)}${personQuery}`;
+    const resultKey = JSON.stringify([url, current, status.revision,
+      query || clusterId ? status.peopleRevision : null, query ? status.textSearch : null]);
+    const reload = resultKey !== lastResultKey || (query && Date.now() >= searchRefreshAt);
+    const [data, people] = await Promise.all([
+      reload ? api(url) : null,
+      lastPeopleRevision !== status.peopleRevision || !peopleSignature ? api("/api/v1/faces/clusters") : null,
+    ]);
     const w = status.worker; enabled = w.enabled;
     const ts = status.textSearch;
     if (ts) $("text-search-state").textContent = `설명 의미 검색 (로컬 JVM): ${{ready:"준비됨",indexing:"인덱싱 중",starting:"준비 중",disabled:"꺼짐",model_missing:"모델 파일 필요",unavailable:"준비 상태 확인 필요"}[ts.state] || ts.state} · ${(ts.indexed || 0).toLocaleString()}장`;
@@ -79,7 +89,14 @@ async function refresh() {
     $("toggle").disabled = editing;
     $("connection").textContent = "실시간 반영 중";
     $("updated").textContent = `${new Date().toLocaleTimeString()} 갱신`;
-    if (current === generation) { renderPeople(people); render(data); }
+    if (current === generation) {
+      if (people) { renderPeople(people); lastPeopleRevision = status.peopleRevision; }
+      if (data) {
+        render(data);
+        lastResultKey = resultKey;
+        searchRefreshAt = Date.now() + 30000;
+      }
+    }
   } catch (e) { $("connection").textContent = "연결 확인 필요"; $("message").textContent = e.message; }
   finally { loading = false; if (!$("login").open) timer = setTimeout(refresh, current === generation ? 3000 : 0); }
 }

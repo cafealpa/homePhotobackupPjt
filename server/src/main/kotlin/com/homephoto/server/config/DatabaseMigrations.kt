@@ -108,6 +108,35 @@ class DatabaseMigrations {
                 WHEN NEW.purged_at IS NOT NULL BEGIN DELETE FROM trip_photos WHERE asset_id=NEW.id; END""")
             exec("INSERT INTO homephoto_schema_migrations(version) VALUES (11)")
         }
+        if (12 !in applied) {
+            exec("""CREATE INDEX IF NOT EXISTS idx_device_cover ON assets(device_id,taken_at DESC,id DESC)
+                WHERE deleted_at IS NULL AND purged_at IS NULL AND source IS NULL""")
+            exec("CREATE TABLE gallery_revisions(id INTEGER PRIMARY KEY, scenes INTEGER NOT NULL, documents INTEGER NOT NULL, people INTEGER NOT NULL)")
+            exec("INSERT INTO gallery_revisions VALUES(1,0,0,0)")
+            fun track(table: String, events: List<String>, changes: String) {
+                for (event in events) {
+                    val operation = event.substringBefore(' ')
+                    exec("""CREATE TRIGGER gallery_${table}_${operation} AFTER $event ON $table
+                        BEGIN UPDATE gallery_revisions SET $changes WHERE id=1; END""")
+                }
+            }
+            val writes = listOf("INSERT", "UPDATE", "DELETE")
+            track("assets", listOf("INSERT", "UPDATE OF deleted_at,purged_at,media_type,original_filename", "DELETE"),
+                "scenes=scenes+1, documents=documents+1")
+            track("captions", writes, "scenes=scenes+1")
+            track("document_analysis", writes, "documents=documents+1")
+            track("faces", listOf("INSERT", "UPDATE OF cluster_id,person_id,hidden,asset_id", "DELETE"),
+                "people=people+1")
+            track("persons", writes, "people=people+1")
+            for (event in listOf("INSERT", "UPDATE OF status,last_error", "DELETE")) {
+                val op = event.substringBefore(' ')
+                val row = if (op == "DELETE") "OLD" else "NEW"
+                exec("""CREATE TRIGGER gallery_jobs_$op AFTER $event ON jobs WHEN $row.job_type IN ('CAPTION','DOCUMENT')
+                    BEGIN UPDATE gallery_revisions SET scenes=scenes+($row.job_type='CAPTION'),
+                        documents=documents+($row.job_type='DOCUMENT') WHERE id=1; END""")
+            }
+            exec("INSERT INTO homephoto_schema_migrations(version) VALUES (12)")
+        }
     }
 
     private fun Transaction.addColumnIfMissing(table: String, column: String, definition: String) {

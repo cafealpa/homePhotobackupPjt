@@ -17,7 +17,6 @@ import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.time.LocalDateTime
@@ -34,6 +33,7 @@ class IncomingUploadService(
     private val exif: ExifService,
     private val dates: TakenAtResolver,
     private val activity: ServerActivity = ServerActivity(),
+    private val disk: UploadDiskProbe = UploadDiskProbe(props),
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "original-storage-worker").apply { isDaemon = true } }
@@ -69,13 +69,13 @@ class IncomingUploadService(
             val target = props.incomingDir.resolve(name)
             // tmp와 incoming은 같은 로컬 루트. 강제 기록 후 원자적으로 이름을 확정한다.
             FileChannel.open(source, StandardOpenOption.WRITE).use { it.force(true) }
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
+            val receivedBytes = disk.receive(source, target)
             // DB 커밋 결과가 불확실할 때도 사본을 삭제하지 않는다. 고아 파일은 운영 문서에 따라 확인한다.
             transaction {
                 Q.deleteWhere { Q.hash eq hash }
                 Q.insert {
                     it[Q.hash] = hash; it[localName] = name; it[Q.filename] = filename
-                    it[bytes] = Files.size(target); it[takenAt] = resolved.takenAt.toString()
+                    it[bytes] = receivedBytes; it[takenAt] = resolved.takenAt.toString()
                     it[takenAtSource] = resolved.source; it[Q.deviceId] = deviceId; it[Q.deviceName] = deviceName
                     it[restoreDeletedAt] = asset?.get(Assets.deletedAt)
                     it[restorePurgedAt] = asset?.get(Assets.purgedAt)
@@ -104,7 +104,7 @@ class IncomingUploadService(
         }
         // 완료 기록 이후 로컬 파일 삭제 전에 종료된 경우만 정리한다.
         transaction { Q.selectAll().where { Q.status inList listOf("DONE", "CANCELLED") }.toList() }
-            .forEach { row -> runCatching { Files.deleteIfExists(localFile(row)) } }
+            .forEach { row -> runCatching { disk.remove(localFile(row)) } }
     }
 
     @Scheduled(fixedDelay = 5000)
@@ -186,7 +186,7 @@ class IncomingUploadService(
                     return@withHash state != "PENDING"
                 }
                 activity.success("INCOMING","${row[Q.filename]} · 원본 저장 처리 완료")
-                runCatching { Files.deleteIfExists(source) }
+                runCatching { disk.remove(source) }
                     .onFailure { log.warn("저장 완료한 로컬 사본 정리 보류: {}", source) }
                 true
             }

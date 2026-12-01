@@ -4,22 +4,72 @@ import com.homephoto.server.config.AppProperties
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.TimeUnit
+import java.nio.file.StandardCopyOption
 import java.nio.file.LinkOption
 
 @Component
 class UploadDiskProbe(private val props: AppProperties) {
     data class Usage(val total: Long, val usable: Long, val incoming: Long)
-    fun read(): Usage {
+    private var bytes = 0L
+    private var measuredAt: Long? = null
+    private var directoryStamp: FileTime? = null
+
+    @Synchronized fun read(): Usage {
         Files.createDirectories(props.incomingDir)
         val store = Files.getFileStore(props.incomingDir)
         // DB에 없는 고아 파일·삭제 실패 사본도 실제 용량에 포함한다. 자동으로 삭제하지 않는다.
-        val incoming = Files.walk(props.incomingDir).use { paths ->
-            paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.mapToLong {
-                try { Files.size(it) } catch (_: java.nio.file.NoSuchFileException) { 0L } // 원본 이관 직후 삭제 경합
-            }.sum()
+        val stamp = Files.getLastModifiedTime(props.incomingDir)
+        val now = System.nanoTime()
+        val last = measuredAt
+        if (last == null || now - last >= TimeUnit.SECONDS.toNanos(30) ||
+            stamp != directoryStamp) {
+            bytes = Files.walk(props.incomingDir).use { paths ->
+                paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.mapToLong {
+                    try { Files.size(it) } catch (_: java.nio.file.NoSuchFileException) { 0L }
+                }.sum()
+            }
+            measuredAt = now
+            directoryStamp = stamp
         }
-        return Usage(store.totalSpace, store.usableSpace, incoming)
+        return Usage(store.totalSpace, store.usableSpace, bytes)
     }
+
+    @Synchronized fun receive(source: Path, target: Path): Long {
+        val size = Files.size(source)
+        updateIncoming { Files.move(source, target, StandardCopyOption.ATOMIC_MOVE); size }
+        return size
+    }
+
+    @Synchronized fun remove(path: Path) {
+        updateIncoming {
+            val size = try {
+                val file = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                if (file.isRegularFile) file.size() else 0L
+            } catch (_: java.nio.file.NoSuchFileException) { 0L }
+            if (Files.deleteIfExists(path)) -size else 0L
+        }
+    }
+
+    private fun updateIncoming(change: () -> Long) {
+        val last = measuredAt
+        measuredAt = null
+        val canUpdate = last != null && stampOrNull() == directoryStamp
+        val delta = change()
+        if (canUpdate) {
+            directoryStamp = stampOrNull()
+            if (directoryStamp != null) {
+                bytes += delta
+                measuredAt = last
+            }
+        }
+    }
+
+    private fun stampOrNull(): FileTime? = try { Files.getLastModifiedTime(props.incomingDir) }
+        catch (_: java.io.IOException) { null }
 }
 
 class UploadSpaceUnavailable(val reason: String) : RuntimeException(reason)

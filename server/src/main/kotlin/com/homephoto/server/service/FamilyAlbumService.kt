@@ -58,7 +58,7 @@ class FamilyAlbumService(private val assets: AssetQueryService) {
         val saved = saved(p)
         val selected = if (saved == null) resolve(recommend(rows)) else savedPhotos(saved[Albums.id])
         val deviceNames = Devices.selectAll().associate { it[Devices.id] to it[Devices.name] }
-        FamilyAlbumDetail(summary(p, rows, saved), saved?.get(Albums.note) ?: "", saved?.get(Albums.revision) ?: 0,
+        FamilyAlbumDetail(summary(p, rows, saved, selected), saved?.get(Albums.note) ?: "", saved?.get(Albums.revision) ?: 0,
             selected, rows.groupBy { it.deviceId }.map { (id, group) ->
                 FamilyDevice(id, if (id == null) "기기 정보 없음" else deviceNames[id] ?: "등록된 기기", group.size)
             }.sortedByDescending { it.count })
@@ -118,8 +118,8 @@ class FamilyAlbumService(private val assets: AssetQueryService) {
         return ids.mapNotNull(byId::get)
     }
 
-    private fun summary(p: FamilyPeriod, rows: List<FamilyPhoto>, saved: ResultRow?): FamilyAlbumSummary {
-        val selected = saved?.let { savedPhotos(it[Albums.id]) }
+    private fun summary(p: FamilyPeriod, rows: List<FamilyPhoto>, saved: ResultRow?,
+                        selected: List<AssetDto>? = saved?.let { savedPhotos(it[Albums.id]) }): FamilyAlbumSummary {
         val defaultTitle = if (p.kind == "WEEKLY") "${p.start.monthValue}월 ${p.start.dayOfMonth}일부터, 우리 가족" else "${p.start.monthValue}월 ${p.start.dayOfMonth}일, 함께 찍은 하루"
         return FamilyAlbumSummary(p.kind, p.start.toString(), p.end.toString(), saved?.get(Albums.name) ?: defaultTitle,
             saved?.get(Albums.id), selected?.firstOrNull()?.id ?: if (saved == null) recommend(rows).firstOrNull() else null,

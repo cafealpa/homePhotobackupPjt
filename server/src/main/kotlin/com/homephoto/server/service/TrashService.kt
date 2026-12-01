@@ -63,8 +63,8 @@ class TrashService(
         true
     } ?: false
 
-    fun trash(id: Long): Boolean = withAsset(id) { row ->
-        if (row[Assets.deletedAt] != null) return@withAsset false
+    fun trash(id: Long, acceptAlreadyTrashed: Boolean = false): Boolean = withAsset(id) { row ->
+        if (row[Assets.deletedAt] != null) return@withAsset acceptAlreadyTrashed
         transaction {
             Assets.update({ Assets.id eq id }) {
                 it[deletedAt] = LocalDateTime.now().format(AssetIngestService.ISO)
@@ -75,6 +75,14 @@ class TrashService(
         log.info("휴지통 이동: #{} {} ({}일 후 자동 영구 삭제)", id, row[Assets.originalFilename], props.trashRetentionDays)
         true
     } ?: false
+
+    fun trashSelection(ids: List<Long>): List<Long> = ids.filterNot { id ->
+        try { trash(id, acceptAlreadyTrashed = true) }
+        catch (e: Exception) {
+            log.warn("선택 항목 휴지통 이동 실패: asset={}", id, e)
+            false
+        }
+    }
 
     fun restore(id: Long): AssetDto? = withAsset(id) { row ->
         if (row[Assets.deletedAt] == null || row[Assets.purgedAt] != null) return@withAsset null

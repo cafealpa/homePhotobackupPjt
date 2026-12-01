@@ -27,16 +27,34 @@ class CaptionController(private val worker: CaptionWorker, private val semantic:
     private fun photos() = Assets.join(Jobs, JoinType.LEFT, Assets.id, Jobs.assetId) { Jobs.jobType eq "CAPTION" }
         .join(Captions, JoinType.LEFT, Assets.id, Captions.assetId)
 
+    private data class Snapshot(val scenes: Long, val people: Long, val counts: Map<String, Long>)
+    private var cached: Snapshot? = null
+
+    @Synchronized private fun snapshot(): Snapshot = transaction {
+        val revisions = exec("SELECT scenes,people FROM gallery_revisions WHERE id=1") { row ->
+            row.next(); row.getLong(1) to row.getLong(2)
+        }!!
+        val counts = cached?.takeIf { it.scenes == revisions.first }?.counts ?: exec("""
+            SELECT COUNT(*), COUNT(c.asset_id),
+                COUNT(CASE WHEN j.status='PENDING' THEN 1 END),
+                COUNT(CASE WHEN j.status='RUNNING' THEN 1 END),
+                COUNT(CASE WHEN j.status='FAILED' THEN 1 END),
+                COUNT(*) - COUNT(c.asset_id)
+            FROM assets a LEFT JOIN jobs j ON j.asset_id=a.id AND j.job_type='CAPTION'
+            LEFT JOIN captions c ON c.asset_id=a.id
+            WHERE a.media_type='PHOTO' AND a.deleted_at IS NULL AND a.purged_at IS NULL
+        """.trimIndent()) { row ->
+            row.next()
+            listOf("total", "completed", "pending", "running", "failed", "missing")
+                .mapIndexed { i, key -> key to row.getLong(i + 1) }.toMap()
+        }!!
+        Snapshot(revisions.first, revisions.second, counts).also { cached = it }
+    }
+
     @GetMapping("/status") fun status(): Map<String, Any> {
-        val counts = transaction {
-            val query = photos()
-            fun count(condition: Op<Boolean>) = query.selectAll().where { active() and condition }.count()
-            mapOf("total" to count(Op.TRUE), "completed" to count(Captions.assetId.isNotNull()),
-                "pending" to count(Jobs.status eq "PENDING"), "running" to count(Jobs.status eq "RUNNING"),
-                "failed" to count(Jobs.status eq "FAILED"),
-                "missing" to count(Captions.assetId.isNull()))
-        }
-        return mapOf("worker" to worker.status(), "counts" to counts, "textSearch" to (semantic.status() ?: com.homephoto.server.search.CaptionTextSearch.Status("disabled", 0)))
+        val snapshot = snapshot()
+        return mapOf("revision" to snapshot.scenes, "peopleRevision" to snapshot.people,
+            "worker" to worker.status(), "counts" to snapshot.counts, "textSearch" to (semantic.status() ?: com.homephoto.server.search.CaptionTextSearch.Status("disabled", 0)))
     }
 
     @GetMapping fun list(@RequestParam(defaultValue = "completed") filter: String,

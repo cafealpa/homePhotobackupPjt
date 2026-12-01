@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let page=0, query="", searchType="", dateFrom="", dateTo="", filter="documents", generation=0, loading=false, editing=false, enabled=false, timer, detailId;
-let signature="";
+let signature="", lastResultKey;
 const types={RECEIPT:"영수증",NOTICE:"안내문",CONTRACT:"계약서",CERTIFICATE:"증명서",MEDICAL:"의료 서류",EDUCATION:"학습 자료",OTHER:"기타 문서"};
 const jobs={PENDING:"대기",RUNNING:"분석 중",FAILED:"실패",DONE:"분석 완료",NONE:"미등록"};
 async function api(path, options={}) {
@@ -32,14 +32,18 @@ function render(data){
  $("results").replaceChildren(frag);
 }
 async function refresh(){clearTimeout(timer);if(loading||document.hidden||$("login").open)return;loading=true;const current=generation;
- try{const [s,data]=await Promise.all([api("admin/documents/status"),api(`admin/documents?filter=${filter}&q=${encodeURIComponent(query)}&page=${page}&type=${encodeURIComponent(searchType)}&from=${dateFrom}&to=${dateTo}`)]);
+ try{
+  const s=await api("admin/documents/status");
+  if(current!==generation || document.hidden)return;
+  const key=JSON.stringify([current,s.revision,query ? s.index : null]);
+  const data=key===lastResultKey ? null : await api(`admin/documents?filter=${filter}&q=${encodeURIComponent(query)}&page=${page}&type=${encodeURIComponent(searchType)}&from=${dateFrom}&to=${dateTo}`);
  enabled=s.worker.enabled;for(const key of ["unknown","documents","pending","running","failed","review","indexPending","indexed"])$(key).textContent=s.counts[key].toLocaleString();
  $("toggle").textContent=enabled?"문서 분석 일시정지":"문서 분석 시작";$("toggle").disabled=editing;
  const w=s.worker;$("worker-state").textContent=`Gemini · ${w.model} — ${w.currentAssetId?`사진 #${w.currentAssetId} 분석 중`:w.running?"연결·작업 확인 중":!enabled?"일시정지":w.error?"연결 대기":s.counts.pending?"다음 사진 대기":"대기열 처리 완료"}`;
  $("worker-error").textContent=[w.error,w.retryAt?`재시도: ${new Date(w.retryAt).toLocaleTimeString()}`:null].filter(Boolean).join(" · ");
  const state={ready:"준비됨",indexing:"인덱싱 중",starting:"준비 중",disabled:"꺼짐",model_missing:"모델 파일 필요",unavailable:"검색 준비 상태 확인 필요"};
  $("index-state").textContent=`의미 검색: ${state[s.index.state]||s.index.state} · 문서 ${s.index.chunks.toLocaleString()}개 구간 · 기존 E5 모델 사용`;
- $("connection").textContent="3초마다 진행 상황 반영";$("updated").textContent=new Date().toLocaleTimeString()+" 갱신";if(current===generation)render(data);
+ $("connection").textContent="3초마다 진행 상황 반영";$("updated").textContent=new Date().toLocaleTimeString()+" 갱신";if(current===generation && data){render(data);lastResultKey=key;}
  }catch(e){$("connection").textContent="연결 확인 필요";$("message").textContent=e.message;}
  finally{loading=false;if(!$("login").open)timer=setTimeout(refresh,current===generation?3000:0);}}
 async function showDetail(id){detailId=id;$("detail-title").textContent="문서 불러오는 중";$("detail-ocr").textContent="";$("detail-meta").textContent="";$("detail-review").textContent="";$("detail-message").textContent="";$("detail-image").removeAttribute("src");$("original-link").removeAttribute("href");$("reanalyze").disabled=true;if(!$("detail").open)$("detail").showModal();

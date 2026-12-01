@@ -16,7 +16,7 @@ class FaceGroupingService {
         // 행을 바꾸지 않는 UPDATE로 먼저 쓰기 권한을 확보한다. 별도 BEGIN 없이
         // Exposed/JDBC의 트랜잭션 관리를 유지하고, 경합은 busy_timeout으로 기다린다.
         exec("UPDATE faces SET cluster_id = cluster_id WHERE 1 = 0")
-        fun visible() = (Faces innerJoin Assets).selectAll().where {
+        fun visible() = (Faces innerJoin Assets).select(Faces.id, Faces.assetId, Faces.clusterId, Faces.embedding).where {
             (Faces.hidden eq false) and Assets.deletedAt.isNull() and Assets.purgedAt.isNull()
         }
         val pending = visible().andWhere { Faces.clusterId.isNull() }.orderBy(Faces.id).limit(limit).toList()

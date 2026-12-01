@@ -69,6 +69,25 @@ class CaptionFlowTest {
             if (deleted) it[deletedAt] = "2026-10-05T00:00:00"
         }[Assets.id]
     }
+    @Test fun `status updates cached counts and tracks people independently`() {
+        com.homephoto.server.config.DatabaseMigrations().migrate()
+        val id = asset("one.jpg")
+        val initial = controller.status()
+        assertEquals(1L, (initial["counts"] as Map<*, *>)["missing"])
+        caption(id, "공원")
+        val described = controller.status()
+        assertEquals(1L, (described["counts"] as Map<*, *>)["completed"])
+        assertNotEquals(initial["revision"], described["revision"])
+        assertEquals(initial["peopleRevision"], described["peopleRevision"])
+        face(id, 0)
+        val grouped = controller.status()
+        assertNotEquals(described["peopleRevision"], grouped["peopleRevision"])
+        assertSame(described["counts"], grouped["counts"])
+        assertSame(grouped["counts"], controller.status()["counts"])
+        transaction { Assets.update({ Assets.id eq id }) { it[deletedAt] = "2026-10-06" } }
+        assertEquals(0L, (controller.status()["counts"] as Map<*, *>)["total"])
+    }
+
     @Test fun `first caption is queryable while second image is still being analyzed and pause keeps pending`() {
         asset("one.jpg"); asset("two.jpg"); asset("three.jpg")
         controller.enqueue(CaptionController.EnqueueRequest())

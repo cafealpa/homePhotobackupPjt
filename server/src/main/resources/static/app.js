@@ -684,16 +684,22 @@ const DAY_VIEWER_MAX = 2000; // 주/월 모드 안전 상한 (초과분은 최�
 
 async function openDayViewer(key) {
   const monthMode = /^\d{4}-\d{2}$/.test(key);
-  const weekMatch = key.match(/^(\d{4}-\d{2})-W(\d)$/); // 주 모드는 월을 받아와 주차 범위로 거른다
+  const weekMatch = key.match(/^(\d{4}-\d{2})-W(\d)$/);
   let items = [];
   let truncated = false;
   try {
     // 월 모드는 500장을 넘을 수 있어 커서로 전부(상한까지) 수집
+    const params = new URLSearchParams({ limit: "500" });
+    if (weekMatch) {
+      const [year, month] = weekMatch[1].split("-").map(Number);
+      const week = Number(weekMatch[2]);
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const date = day => weekMatch[1] + "-" + String(day).padStart(2, "0");
+      params.set("startDate", date((week - 1) * 7 + 1));
+      params.set("endDate", date(Math.min(week * 7, lastDay)));
+    } else params.set(monthMode ? "yearMonth" : "day", key);
     let cursor = null;
     do {
-      const params = new URLSearchParams({ limit: "500" });
-      if (weekMatch) params.set("yearMonth", weekMatch[1]);
-      else params.set(monthMode ? "yearMonth" : "day", key);
       if (cursor) params.set("cursor", cursor);
       const page = await (await api(`/api/v1/assets?${params}`)).json();
       items.push(...page.items);
@@ -703,16 +709,7 @@ async function openDayViewer(key) {
         break;
       }
     } while (cursor);
-    if (weekMatch) {
-      // 월내 주차 범위 (1~7일 = 1주차 …) — groupKeyFor의 주차 계산과 동일해야 한다
-      const week = Number(weekMatch[2]);
-      const fromDay = (week - 1) * 7 + 1;
-      const toDay = week * 7;
-      items = items.filter((a) => {
-        const d = Number((a.takenAt || "").slice(8, 10));
-        return d >= fromDay && d <= toDay;
-      });
-    }
+
     items.reverse(); // 서버는 최신순 → 여정은 시간 오름차순
   } catch (e) {
     alert(`사진을 불러오지 못했습니다: ${e.message}`);
@@ -1372,14 +1369,17 @@ function schedulePeopleRefresh() {
 function faceProgressText(s) {
   return `${s.enabled ? (s.running ? "분석 중" : "분석 대기") : "분석 꺼짐"} · 완료 ${s.completed}장 / 대기 ${s.pending}장 / 실패 ${s.failed}장${s.waitingThumbnail ? ` · 썸네일 생성 대기 ${s.waitingThumbnail}장` : ""}${s.thumbnailFailed ? ` · 썸네일 생성 실패로 대기 ${s.thumbnailFailed}장` : ""}${s.thumbnailMissing ? ` · 1600px 파일 확인 대기 ${s.thumbnailMissing}장 (60초 간격)` : ""}${s.error ? ` · ${s.error}` : ""}`;
 }
-let faceStatusTimer = null;
+let faceStatusTimer = null, faceStatusBusy = false;
 async function loadFaceStatus() {
   clearTimeout(faceStatusTimer);
+  if (!settingsVisible() || faceStatusBusy) return;
+  faceStatusBusy = true;
   try {
     const s = await (await api("/api/v1/faces/status")).json();
     $("face-worker-status").textContent = `${faceProgressText(s)} · 모델: ${s.modelDir}`;
   } catch (e) { $("face-worker-status").textContent = `얼굴 분석 상태 확인 실패: ${e.message}`; }
-  if (state.view === "settings") faceStatusTimer = setTimeout(loadFaceStatus, 5000);
+  faceStatusBusy = false;
+  if (settingsVisible()) faceStatusTimer = setTimeout(loadFaceStatus, 5000);
 }
 
 // ── 앨범 뷰 ───────────────────────────────────────────
@@ -1520,19 +1520,20 @@ async function loadAlbums() {
 }
 
 // ── 기기별 뷰 ─────────────────────────────────────────
-async function renameDevice(device) {
+async function renameDevice(device, nameLabel) {
   const input = prompt("기기 이름", device.name || "");
   if (input === null) return;
   const name = input.trim();
   if (!name) return;
   try {
-    await api(`/api/v1/devices/${encodeURIComponent(device.id)}`, {
+    const updated = await (await api(`/api/v1/devices/${encodeURIComponent(device.id)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
-    });
-    loadDevices(); // 라이트박스 캡션용 기기 이름 캐시 갱신
-    loadDevicesGrid();
+    })).json();
+    state.devices[device.id] = updated.name;
+    device.name = updated.name;
+    nameLabel.textContent = updated.name;
   } catch (e) {
     alert(`이름 변경 실패: ${e.message}`);
   }
@@ -1541,7 +1542,7 @@ async function renameDevice(device) {
 async function loadDevicesGrid() {
   try {
     // 키즈노트는 폰 백업 기기가 아니므로 기기별 화면에서 제외
-    const devices = (await (await api("/api/v1/devices")).json()).filter((d) => d.id !== "kidsnote");
+    const devices = (await (await api("/api/v1/devices?includeCovers=true")).json()).filter((d) => d.id !== "kidsnote");
     const grid = $("grid");
     grid.innerHTML = "";
     grid.style.gridTemplateColumns = "repeat(auto-fill, minmax(160px, 1fr))";
@@ -1561,13 +1562,7 @@ async function loadDevicesGrid() {
       const img = document.createElement("img");
       img.loading = "lazy";
       cell.appendChild(img);
-      // 표지 = 이 기기의 최신 사진 (기기 수가 적어 개별 조회 부담 없음)
-      api(`/api/v1/assets?deviceId=${encodeURIComponent(device.id)}&limit=1`)
-        .then((r) => r.json())
-        .then((page) => {
-          if (page.items[0]) img.src = `/api/v1/assets/${page.items[0].id}/thumb?size=400`;
-        })
-        .catch(() => {});
+      if (device.coverAssetId != null) img.src = `/api/v1/assets/${device.coverAssetId}/thumb?size=400`;
 
       const name = document.createElement("div");
       name.className = "person-name";
@@ -1586,7 +1581,7 @@ async function loadDevicesGrid() {
       rename.title = "기기 이름 바꾸기";
       rename.addEventListener("click", (e) => {
         e.stopPropagation();
-        renameDevice(device);
+        renameDevice(device, name);
       });
       actions.appendChild(rename);
       cell.appendChild(actions);
@@ -1704,19 +1699,22 @@ async function deleteSelected() {
   );
   if (!ok) return;
   $("select-del-btn").disabled = true;
-  const failed = [];
-  for (const id of ids) {
+  const deleted = new Set();
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const batch = ids.slice(offset, offset + 500);
     try {
-      await api(`/api/v1/assets/${id}`, { method: "DELETE" });
-    } catch (e) {
-      failed.push(id);
-    }
+      const result = await (await api("/api/v1/assets/trash", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assetIds: batch }),
+      })).json();
+      const failed = new Set(result.failed);
+      batch.forEach(id => { if (!failed.has(id)) deleted.add(id); });
+    } catch (error) { console.error("휴지통 이동 실패", error); }
   }
-  const deleted = new Set(ids.filter((id) => !failed.includes(id)));
   state.items = state.items.filter((a) => !deleted.has(a.id));
   cancelSelection();
   rerenderGrid();
-  if (failed.length > 0) alert(`${failed.length}장은 삭제하지 못했습니다. 서버 로그를 확인해주세요.`);
+  if (deleted.size < ids.length) alert(`${ids.length - deleted.size}장은 이동을 확인하지 못했습니다. 서버 로그를 확인해주세요.`);
 }
 
 $("select-del-btn").addEventListener("click", deleteSelected);
@@ -1808,7 +1806,13 @@ function setActiveYear(year) {
   });
 }
 
-async function buildScrubber() {
+let scrubberRequest = null;
+function buildScrubber() {
+  if (!scrubberRequest) scrubberRequest = fetchScrubber().finally(() => { scrubberRequest = null; });
+  return scrubberRequest;
+}
+
+async function fetchScrubber() {
   try {
     const months = await (await api("/api/v1/months")).json();
     const years = [...new Set(months.map((m) => m.yearMonth.split("-")[0]))];
@@ -1945,16 +1949,14 @@ function renderLightbox() {
     content.appendChild(img);
   }
 
-  const favButton = $("lb-fav");
-  favButton.innerHTML = matIcon(asset.favorite ? "star" : "star-border");
-  favButton.classList.toggle("on", asset.favorite);
+  renderFavorite(asset);
 
   const parts = [asset.originalFilename || "", (asset.takenAt || "").replace("T", " ")];
   const deviceName = state.devices[asset.deviceId];
   if (deviceName) parts.push(deviceName);
   $("lb-caption").textContent = parts.filter(Boolean).join("  ·  ");
 
-  renderInfoPanel(asset);
+  if (!$("lb-info-panel").classList.contains("hidden")) renderInfoPanel(asset);
   preloadAround(state.lightboxIndex);
 }
 
@@ -1983,7 +1985,8 @@ function formatDuration(ms) {
 }
 
 function toggleInfoPanel() {
-  $("lb-info-panel").classList.toggle("hidden");
+  const hidden = $("lb-info-panel").classList.toggle("hidden");
+  if (!hidden && state.lightboxIndex !== null) renderInfoPanel(state.items[state.lightboxIndex]);
 }
 
 /** 원본 파일을 새 탭에서 여는 링크. HEIC·DNG처럼 브라우저가 못 그리는 포맷은 다운로드로 떨어진다. */
@@ -1998,6 +2001,7 @@ function originalLink(asset) {
   return link;
 }
 
+let infoRender = 0;
 function renderInfoPanel(asset) {
   const list = $("lb-info-list");
   list.innerHTML = "";
@@ -2051,11 +2055,11 @@ function renderInfoPanel(asset) {
     list.appendChild(dd);
   }
 
-  loadCaption(asset, list);
+  loadCaption(asset, list, ++infoRender);
 }
 
 /** 장면 분석(Phase 4) 결과를 비동기로 붙인다. 아직 분석 전이면 아무것도 표시하지 않는다. */
-async function loadCaption(asset, list) {
+async function loadCaption(asset, list, render) {
   let data;
   try {
     data = await (await api(`/api/v1/assets/${asset.id}/caption`)).json();
@@ -2063,7 +2067,7 @@ async function loadCaption(asset, list) {
     return;
   }
   // 응답을 기다리는 사이 다른 사진으로 넘어갔으면 버린다
-  if (state.items[state.lightboxIndex]?.id !== asset.id) return;
+  if (render !== infoRender || state.items[state.lightboxIndex]?.id !== asset.id) return;
   if (!data.caption) return;
 
   const rows = [["장면", data.caption]];
@@ -2126,6 +2130,12 @@ async function deleteCurrent() {
   }
 }
 
+function renderFavorite(asset) {
+  const favButton = $("lb-fav");
+  favButton.innerHTML = matIcon(asset.favorite ? "star" : "star-border");
+  favButton.classList.toggle("on", asset.favorite);
+}
+
 async function toggleFavorite() {
   const asset = state.items[state.lightboxIndex];
   if (!asset) return;
@@ -2136,7 +2146,7 @@ async function toggleFavorite() {
       body: JSON.stringify({ favorite: !asset.favorite }),
     })).json();
     asset.favorite = updated.favorite;
-    renderLightbox();
+    if (state.items[state.lightboxIndex]?.id === asset.id) renderFavorite(asset);
   } catch (e) {
     console.error("favorite toggle failed", e);
   }
@@ -2321,7 +2331,7 @@ async function loadGooglePhotos(forceRender = false) {
   if (forceRender) googleForceRender = true;
   if (googleBusy) return;
   clearTimeout(googleTimer);
-  if (state.view !== "settings") return;
+  if (!settingsVisible()) return;
   googleBusy = true;
   try {
     const s = await (await api("/api/v1/admin/google-photos")).json();
@@ -2344,7 +2354,7 @@ async function loadGooglePhotos(forceRender = false) {
     $("google-status").textContent = `게시 상태 확인 실패: ${e.message}`;
   } finally {
     googleBusy = false;
-    if (state.view === "settings") googleTimer = setTimeout(loadGooglePhotos, 5000);
+    if (settingsVisible()) googleTimer = setTimeout(loadGooglePhotos, 5000);
   }
 }
 
@@ -2504,6 +2514,7 @@ async function loadSettings() {
   loadServerInfo();
   loadMaintenance();
   loadSearchService();
+  loadSearchModels();
   loadGooglePhotos();
   try {
     const s = await (await api("/api/v1/admin/settings")).json();
@@ -2553,7 +2564,7 @@ let searchServiceRequest = 0;
 async function loadSearchService(action) {
   if (searchServiceBusy) return;
   clearTimeout(searchServiceTimer);
-  if ($("settings-view").classList.contains("hidden")) return;
+  if (!settingsVisible()) return;
   searchServiceBusy = true;
   const request = ++searchServiceRequest;
   $("search-service-start").disabled = true;
@@ -2585,13 +2596,13 @@ async function loadSearchService(action) {
   } finally {
     searchServiceBusy = false;
     $("search-service-refresh").disabled = false;
-    await loadSearchModels();
-    searchServiceTimer = setTimeout(() => loadSearchService(), 5000);
+    if (settingsVisible()) searchServiceTimer = setTimeout(() => loadSearchService(), 5000);
   }
 }
-let searchModelsBusy = false;
+let searchModelsBusy = false, searchModelsTimer = null;
 async function loadSearchModels(id) {
-  if (searchModelsBusy) return;
+  clearTimeout(searchModelsTimer);
+  if (!settingsVisible() || searchModelsBusy) return;
   searchModelsBusy = true;
   const container = $("search-models");
   if (id) container.querySelectorAll("button").forEach(button => { button.disabled = true; });
@@ -2603,6 +2614,7 @@ async function loadSearchModels(id) {
     if (response.status === 401) { showLogin(); throw new Error("다시 로그인해 주세요."); }
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || result.message || "모델 준비 요청에 실패했어요.");
+    if (result.some(model => model.busy) && settingsVisible()) searchModelsTimer = setTimeout(loadSearchModels, 5000);
     container.replaceChildren();
     for (const model of result) {
       const row = document.createElement("div");
@@ -2629,6 +2641,7 @@ async function loadSearchModels(id) {
       container.append(row);
     }
   } catch (e) {
+    if (settingsVisible()) searchModelsTimer = setTimeout(loadSearchModels, 15000);
     let error = container.querySelector("[data-model-error]");
     if (!error) { error = document.createElement("p"); error.dataset.modelError = "true"; container.append(error); }
     error.textContent = e.message;
@@ -2636,7 +2649,7 @@ async function loadSearchModels(id) {
 }
 $("search-service-start").addEventListener("click", () => loadSearchService("start"));
 $("search-service-stop").addEventListener("click", () => loadSearchService("stop"));
-$("search-service-refresh").addEventListener("click", () => loadSearchService());
+$("search-service-refresh").addEventListener("click", () => { loadSearchService(); loadSearchModels(); });
 
 // 설정 화면이 열려 있고 이전이 진행 중인 동안만 3초마다 묻는다.
 let thumbsMigrationTimer = null;
@@ -2644,7 +2657,7 @@ let thumbsMigrationTimer = null;
 async function pollThumbsMigration() {
   clearTimeout(thumbsMigrationTimer);
   const line = $("thumbs-migration");
-  if ($("settings-view").classList.contains("hidden")) { line.classList.add("hidden"); return; }
+  if (!settingsVisible()) { line.classList.add("hidden"); return; }
   let st;
   try {
     st = await (await api("/api/v1/admin/settings/thumbs-migration")).json();
@@ -2767,6 +2780,7 @@ async function maintenanceRequest(path, body) {
 
 async function loadMaintenance() {
   clearTimeout(maintenanceTimer);
+  if (!settingsVisible()) return;
   try {
     const s = await (await api("/api/v1/admin/maintenance/status")).json();
     if (maintenanceAction && s.instanceId !== maintenanceInstance) { location.reload(); return; }
@@ -2977,13 +2991,17 @@ function renderImportStatus(st) {
   if (st.lastError) $("imp-current").textContent = `마지막 오류: ${st.lastError}`;
 }
 
+let importStatusBusy = false;
 async function pollImportStatus() {
+  if (importStatusBusy || !settingsVisible()) return;
+  importStatusBusy = true;
   let st;
   try {
     st = await (await api("/api/v1/admin/import/status")).json();
   } catch (e) {
     return; // 재시작 중 등 — 다음 폴링에서 회복
-  }
+  } finally { importStatusBusy = false; }
+  if (!settingsVisible()) return;
   renderImportStatus(st);
   if (st.running) {
     importWasRunning = true;
@@ -2998,7 +3016,7 @@ async function pollImportStatus() {
 }
 
 function startImportPolling() {
-  if (importPollTimer !== null) return;
+  if (!settingsVisible() || importPollTimer !== null) return;
   pollImportStatus();
   importPollTimer = setInterval(pollImportStatus, 1500);
 }
@@ -3332,13 +3350,37 @@ function boot() {
   }
 })();
 
-let bufferStatusTimer = null;
+function settingsVisible() {
+  return state.view === "settings" && !document.hidden;
+}
+document.addEventListener("visibilitychange", () => {
+  if (state.view !== "settings") return;
+  if (document.hidden) {
+    [bufferStatusTimer, faceStatusTimer, searchServiceTimer, searchModelsTimer,
+      googleTimer, thumbsMigrationTimer, maintenanceTimer].forEach(clearTimeout);
+    stopImportPolling();
+    return;
+  }
+  loadBufferStatus();
+  loadFaceStatus();
+  loadSearchService();
+  loadSearchModels();
+  loadGooglePhotos();
+  loadMaintenance();
+  pollThumbsMigration();
+  startImportPolling();
+});
+
+let bufferStatusTimer = null, bufferStatusBusy = false;
 async function loadBufferStatus() {
   clearTimeout(bufferStatusTimer);
+  if (!settingsVisible() || bufferStatusBusy) return;
+  bufferStatusBusy = true;
   try {
     const s = await (await api('/api/v1/backup-capacity')).json();
     const gib = (v) => (v / 1073741824).toFixed(1) + ' GiB';
     $('buffer-status').textContent = `${s.accepting ? '신규 백업 수신 가능' : s.reason} · 디스크 여유 ${gib(s.usableBytes)} · 대기 ${gib(s.incomingBytes)} / ${gib(s.maxIncomingBytes)} · 전송 예약 ${gib(s.reservedBytes)}`;
   } catch (e) { $('buffer-status').textContent = `수신 공간 확인 실패: ${e.message}`; }
-  if (state.view === 'settings') bufferStatusTimer = setTimeout(loadBufferStatus, 5000);
+  bufferStatusBusy = false;
+  if (settingsVisible()) bufferStatusTimer = setTimeout(loadBufferStatus, 5000);
 }

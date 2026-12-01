@@ -11,6 +11,7 @@ import java.nio.file.Path
 /** Rebuildable index. Visibility and fingerprints are checked against SQLite at query time. */
 class LocalVectorIndex(path: Path, private val dimension: Int) : AutoCloseable {
     data class Hit(val id: Long, val assetId: Long, val fingerprint: String, val similarity: Double)
+    data class Metadata(val fingerprint: String, val day: Long, val assetId: Long)
     data class Entry(val fingerprint: String, val day: Long, val vector: FloatArray, val assetId: Long)
     private val directory = FSDirectory.open(path)
     private val writer = IndexWriter(directory, IndexWriterConfig().setRAMBufferSizeMB(32.0))
@@ -21,6 +22,12 @@ class LocalVectorIndex(path: Path, private val dimension: Int) : AutoCloseable {
         try { return block(reader) } finally { readers.release(reader) }
     }
     fun count(): Long = read { it.indexReader.numDocs().toLong() }
+    fun metadata(id: Long): Metadata? = read { reader ->
+        reader.search(TermQuery(Term("id", id.toString())), 1).scoreDocs.firstOrNull()?.let { hit ->
+            val doc = reader.storedFields().document(hit.doc, setOf("fingerprint", "day_value", "asset"))
+            Metadata(doc.get("fingerprint"), doc.getField("day_value").numericValue().toLong(), doc.get("asset").toLong())
+        }
+    }
     fun lookup(id: Long): Entry? = read { s ->
         s.search(TermQuery(Term("id", id.toString())), 1).scoreDocs.firstOrNull()?.let {
             val doc = s.storedFields().document(it.doc)
@@ -47,7 +54,7 @@ class LocalVectorIndex(path: Path, private val dimension: Int) : AutoCloseable {
         writer.updateDocument(Term("id", id.toString()), doc)
     }
     fun delete(id: Long) { writer.deleteDocuments(Term("id", id.toString())) }
-    fun commit() { writer.commit(); readers.maybeRefreshBlocking() }
+    fun commit() { if (writer.hasUncommittedChanges()) { writer.commit(); readers.maybeRefreshBlocking() } }
     /** Only called after a complete scan, never after interruption or a failed DB page. */
     fun retain(seen: Set<Long>) = read { s ->
         var after: ScoreDoc? = null
@@ -55,7 +62,7 @@ class LocalVectorIndex(path: Path, private val dimension: Int) : AutoCloseable {
             val page = s.searchAfter(after, MatchAllDocsQuery(), 512).scoreDocs
             if (page.isEmpty()) break
             for (hit in page) {
-                val id = s.storedFields().document(hit.doc).get("id").toLong()
+                val id = s.storedFields().document(hit.doc, setOf("id")).get("id").toLong()
                 if (id !in seen) delete(id)
             }
             after = page.last()
@@ -70,7 +77,7 @@ class LocalVectorIndex(path: Path, private val dimension: Int) : AutoCloseable {
         if (excludeAsset != null) filter.add(TermQuery(Term("asset", excludeAsset.toString())), BooleanClause.Occur.MUST_NOT)
         return read { s ->
             s.search(KnnFloatVectorQuery("vector", normalized(vector), limit, filter.build()), limit).scoreDocs.map {
-                val doc = s.storedFields().document(it.doc)
+                val doc = s.storedFields().document(it.doc, setOf("id", "asset", "fingerprint"))
                 Hit(doc.get("id").toLong(), doc.get("asset").toLong(), doc.get("fingerprint"), (it.score * 2.0 - 1.0).coerceIn(-1.0, 1.0))
             }
         }

@@ -214,6 +214,12 @@ class ServerRegressionTest {
             // 레거시 스키마에는 인물 검색 트리거가 없었다. 참조 트리거도 제거한 뒤 이전 열 구성을 재현한다.
             listOf("insert", "update", "delete").forEach { exec("DROP TRIGGER caption_search_face_$it") }
             exec("DROP TRIGGER trip_asset_purge") // 구버전에는 purged_at과 이를 참조하는 여행 트리거가 없다.
+            val galleryTriggers = exec("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'gallery_*'") { rows ->
+                buildList { while (rows.next()) add(rows.getString(1)) }
+            }.orEmpty()
+            galleryTriggers.forEach { exec("DROP TRIGGER $it") }
+            exec("DROP INDEX idx_device_cover")
+            exec("DROP TABLE gallery_revisions")
             listOf("favorite", "device_id", "purged_at", "source").forEach { exec("ALTER TABLE assets DROP COLUMN $it") }
             exec("ALTER TABLE faces DROP COLUMN hidden")
         }
@@ -221,7 +227,7 @@ class ServerRegressionTest {
         transaction {
             assertEquals(asset.hash, Assets.selectAll().where { Assets.id eq asset.id }.first()[Assets.hash])
             assertEquals(3L, Jobs.selectAll().count())
-            assertEquals(11, exec("SELECT COUNT(*) FROM homephoto_schema_migrations") { it.next(); it.getInt(1) })
+            assertEquals(12, exec("SELECT COUNT(*) FROM homephoto_schema_migrations") { it.next(); it.getInt(1) })
         }
     }
 

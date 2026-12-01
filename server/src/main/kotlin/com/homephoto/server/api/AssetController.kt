@@ -144,9 +144,13 @@ class AssetController(
         @RequestParam(required = false) minLon: Double?,
         @RequestParam(required = false) maxLon: Double?,
         @RequestParam(defaultValue = "100") limit: Int,
+        @RequestParam(required = false) startDate: java.time.LocalDate? = null,
+        @RequestParam(required = false) endDate: java.time.LocalDate? = null,
     ): AssetPageDto {
+        require(listOfNotNull(startDate, endDate).all { it.year in 1..9998 }) { "연도는 0001~9998 범위여야 합니다." }
+        require(startDate == null || endDate == null || !startDate.isAfter(endDate)) { "시작일과 종료일을 확인하세요." }
         return assetQuery.list(AssetFilter(
-            yearMonth = yearMonth, cursor = cursor, after = after,
+            yearMonth = yearMonth, cursor = cursor, after = after, startDate = startDate, endDate = endDate,
             clusterId = clusterId, albumId = albumId, day = day,
             deviceId = deviceId, favorite = favorite,
             minLat = minLat, maxLat = maxLat, minLon = minLon, maxLon = maxLon, limit = limit,
@@ -181,6 +185,15 @@ class AssetController(
             throw ResponseStatusException(HttpStatus.NOT_FOUND, "asset $id not found")
         }
         return mapOf("trashed" to true, "id" to id)
+    }
+
+    data class TrashSelection(val assetIds: List<Long>)
+
+    @PostMapping("/assets/trash")
+    fun trashSelected(@RequestBody request: TrashSelection): Map<String, List<Long>> {
+        require(request.assetIds.size in 1..500)
+        val failed = trashService.trashSelection(request.assetIds.distinct())
+        return mapOf("failed" to failed)
     }
 
     data class FavoriteRequest(val favorite: Boolean)

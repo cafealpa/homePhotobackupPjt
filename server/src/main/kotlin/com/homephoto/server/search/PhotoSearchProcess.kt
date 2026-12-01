@@ -48,6 +48,7 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
     private var photos: LocalVectorIndex? = null
     private var faces: LocalVectorIndex? = null
     private var encoder: PhotoEncoder? = null
+    private val reconciledAt = mutableMapOf<PhotoIndexChanges.Kind, Long>()
     internal var encoderFactory: (Path) -> PhotoEncoder = ::SiglipEncoder
     private val root get() = if (props.indexDir.isBlank()) app.storageRoot.resolve("vector-search") else Path.of(props.indexDir)
     val enabled get() = props.enabled
@@ -142,7 +143,10 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
     }
     private fun scanOnce() {
         processed = 0; failed = 0; lastError = null; state = "indexing"
-        synchronized(resources) { if (faces == null) faces = LocalVectorIndex(root.resolve(FACE_VECTOR_MODEL), 512) }
+        if (faces == null) {
+            PhotoIndexChanges.initialize()
+            synchronized(resources) { faces = LocalVectorIndex(root.resolve(FACE_VECTOR_MODEL), 512) }
+        }
         scanFaces()
         if (stopped()) return
         if (encoder == null) {
@@ -171,79 +175,100 @@ class PhotoSearchProcess(private val props: PhotoSearchProperties, private val a
         lastError = "$kind #$id 처리 실패 (${e.javaClass.simpleName}). 다음 순회에서 재시도해요."
         log.warn("JVM 검색 {} #{} 처리 실패", kind, id, e)
     }
-    private fun scanFaces() {
-        data class Item(val id: Long, val asset: Long, val bytes: ByteArray?)
+    private fun <T> scanPages(
+        kind: PhotoIndexChanges.Kind, store: LocalVectorIndex,
+        load: (Long, List<Long>?) -> Map<Long, T>, index: (Long, T) -> Unit,
+    ) {
+        val last = reconciledAt[kind]
+        val full = last == null || System.nanoTime() - last >= TimeUnit.DAYS.toNanos(1)
+        val seen = if (full) HashSet<Long>() else null
         var after = 0L
-        val seen = HashSet<Long>()
         while (!stopped()) {
-            val page = transaction {
-                Faces.innerJoin(Assets).selectAll().where { Faces.id greater after }.orderBy(Faces.id to SortOrder.ASC).limit(100).map {
-                    Item(it[Faces.id], it[Faces.assetId], if (active(it) && !it[Faces.hidden]) it[Faces.embedding].bytes else null)
-                }
-            }
-            for (item in page) {
+            val changes = if (full) emptyMap() else PhotoIndexChanges.page(kind, after)
+            if (!full && changes.isEmpty()) return
+            val rows = load(after, if (full) null else changes.keys.toList())
+            val ids = if (full) rows.keys else changes.keys
+            val completed = changes.toMutableMap()
+            for (id in ids) {
                 if (stopped()) return
-                seen.add(item.id)
-                synchronized(resources) {
-                    val store = faces!!
-                    try {
-                        if (item.bytes == null) store.delete(item.id)
-                        else {
-                            val hash = faceFingerprint(item.bytes)
-                            val old = store.lookup(item.id)
-                            if (old?.fingerprint != hash || old.assetId != item.asset) store.put(item.id, item.asset, hash, 0, faceVector(item.bytes))
-                        }
-                    } catch (e: IllegalArgumentException) { store.delete(item.id); itemFailed("얼굴", item.id, e) }
+                seen?.add(id)
+                try {
+                    val row = rows[id]
+                    if (row == null) store.delete(id) else index(id, row)
+                } catch (e: Exception) {
+                    itemFailed(if (kind == PhotoIndexChanges.Kind.FACE) "얼굴" else "사진", id, e)
+                    completed.remove(id)
+                    if (full) PhotoIndexChanges.retry(kind, id)
                 }
                 processed++
+                if (processed % 16L == 0L) store.commit()
             }
-            synchronized(resources) { faces!!.commit(); indexedFaces = faces!!.count() }
-            if (page.size < 100) {
-                if (!stopped()) synchronized(resources) { faces!!.retain(seen); faces!!.commit(); indexedFaces = faces!!.count() }
+            store.commit()
+            PhotoIndexChanges.acknowledge(kind, completed)
+            if (ids.size < 100) {
+                if (seen != null && !stopped()) {
+                    store.retain(seen)
+                    store.commit()
+                    reconciledAt[kind] = System.nanoTime()
+                }
                 return
             }
-            after = page.last().id
+            after = ids.max()
         }
     }
-    private fun scanPhotos() {
-        data class Item(val id: Long, val hash: String, val takenAt: String?, val active: Boolean)
-        var after = 0L
-        val seen = HashSet<Long>()
-        while (!stopped()) {
-            val page = transaction {
-                Assets.selectAll().where { Assets.id greater after }.orderBy(Assets.id to SortOrder.ASC).limit(100).map {
-                    Item(it[Assets.id], it[Assets.hash], it[Assets.takenAt], active(it))
+
+    private fun scanFaces() {
+        data class Face(val asset: Long, val bytes: ByteArray?)
+        val store = faces!!
+        scanPages(PhotoIndexChanges.Kind.FACE, store, { after, ids ->
+            transaction {
+                Faces.innerJoin(Assets).select(Faces.id, Faces.assetId, Faces.hidden, Faces.embedding,
+                    Assets.deletedAt, Assets.purgedAt, Assets.sourceTag, Assets.mediaType)
+                    .where { if (ids == null) Faces.id greater after else Faces.id inList ids }
+                    .orderBy(Faces.id).limit(100).associate {
+                        it[Faces.id] to Face(it[Faces.assetId], if (active(it) && !it[Faces.hidden]) it[Faces.embedding].bytes else null)
+                    }
+            }
+        }) { id, face ->
+            if (face.bytes == null) store.delete(id)
+            else {
+                val hash = faceFingerprint(face.bytes)
+                val old = store.metadata(id)
+                if (old?.fingerprint != hash || old.assetId != face.asset) {
+                    try { store.put(id, face.asset, hash, 0, faceVector(face.bytes)) }
+                    catch (e: IllegalArgumentException) { store.delete(id); throw e }
                 }
             }
-            for (item in page) {
-                if (stopped()) return
-                seen.add(item.id)
-                try {
-                    ProcessMonitor.stage("사진 검색 인덱스 확인", "사진 #${item.id}")
-                    ProcessMonitor.cpu { synchronized(resources) {
-                        val store = photos!!
-                        if (!item.active) store.delete(item.id)
-                        else {
-                            val day = item.takenAt?.take(10)?.let { LocalDate.parse(it).toEpochDay() } ?: Long.MIN_VALUE
-                            val old = store.lookup(item.id)
-                            if (old?.fingerprint != item.hash) {
-                                val image = ImageIO.read(thumbnails.thumbPath(item.hash, 400).toFile())
-                                    ?: throw IllegalStateException("썸네일을 읽을 수 없습니다.")
-                                ProcessMonitor.stage("사진 검색 임베딩", "사진 #${item.id}")
-                                store.put(item.id, item.id, item.hash, day, encoder!!.image(image))
-                            } else if (old.day != day) store.put(item.id, item.id, item.hash, day, old.vector)
-                        }
-                    } }
-                } catch (e: Exception) { itemFailed("사진", item.id, e) }
-                processed++
-                if (processed % 16L == 0L) synchronized(resources) { photos!!.commit(); indexedPhotos = photos!!.count() }
+        }
+    }
+
+    private fun scanPhotos() {
+        data class Photo(val hash: String, val takenAt: String?, val active: Boolean)
+        val store = photos!!
+        scanPages(PhotoIndexChanges.Kind.PHOTO, store, { after, ids ->
+            transaction {
+                Assets.select(Assets.id, Assets.hash, Assets.takenAt, Assets.deletedAt, Assets.purgedAt,
+                    Assets.sourceTag, Assets.mediaType)
+                    .where { if (ids == null) Assets.id greater after else Assets.id inList ids }
+                    .orderBy(Assets.id).limit(100).associate {
+                        it[Assets.id] to Photo(it[Assets.hash], it[Assets.takenAt], active(it))
+                    }
             }
-            synchronized(resources) { photos!!.commit(); indexedPhotos = photos!!.count() }
-            if (page.size < 100) {
-                if (!stopped()) synchronized(resources) { photos!!.retain(seen); photos!!.commit(); indexedPhotos = photos!!.count() }
-                return
+        }) { id, photo ->
+            if (!photo.active) store.delete(id)
+            else {
+                val day = photo.takenAt?.take(10)?.let { LocalDate.parse(it).toEpochDay() } ?: Long.MIN_VALUE
+                val old = store.metadata(id)
+                if (old?.fingerprint != photo.hash) {
+                    ProcessMonitor.stage("사진 검색 임베딩", "사진 #$id")
+                    val vector = ProcessMonitor.cpu {
+                        val image = ImageIO.read(thumbnails.thumbPath(photo.hash, 400).toFile())
+                            ?: throw IllegalStateException("썸네일을 읽을 수 없습니다.")
+                        encoder!!.image(image)
+                    }
+                    store.put(id, id, photo.hash, day, vector)
+                } else if (old.day != day) store.put(id, id, photo.hash, day, store.lookup(id)!!.vector)
             }
-            after = page.last().id
         }
     }
     override fun photos(text: String, range: PhotoDateRange?, assetIds: Set<Long>?): SearchBackend.Result = synchronized(resources) {

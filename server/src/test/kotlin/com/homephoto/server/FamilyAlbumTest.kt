@@ -37,6 +37,23 @@ class FamilyAlbumTest {
             it[sourceTag] = source; if (deleted) it[deletedAt] = day
         }[Assets.id]
     }
+    @Test fun `device list only returns visible covers when requested`() {
+        transaction {
+            for (device in listOf("a", "empty")) Devices.insert {
+                it[id] = device; it[name] = device; it[createdAt] = "2026-10-01"
+            }
+        }
+        photo("old", "2026-10-01")
+        val latest = photo("latest", "2026-10-02")
+        photo("trash", "2026-10-03", deleted = true)
+        photo("kids", "2026-10-04", source = "KIDSNOTE")
+        val devices = DevicesController()
+        assertTrue(devices.list().all { it.coverAssetId == null })
+        val byId = devices.list(includeCovers = true).associateBy { it.id }
+        assertEquals(latest, byId.getValue("a").coverAssetId)
+        assertNull(byId.getValue("empty").coverAssetId)
+    }
+
     @Test fun `weekly boundaries and known devices exclude hidden media`() {
         val first = photo("mon", "2026-10-05")
         val last = photo("sun", "2026-10-11", "b")

@@ -93,6 +93,8 @@ class PhotoSearchProcessTest {
         service.scan()
         assertEquals("ready", service.status().state)
         assertEquals(3, encoded)
+        service.scan()
+        assertEquals(0L, service.status().processed)
         transaction(db) { Assets.update({ Assets.id eq 2L }) { it[takenAt] = "2026-10-02T00:00:00" } }
         service.scan()
         assertEquals(3, encoded)
@@ -120,6 +122,25 @@ class PhotoSearchProcessTest {
         assertEquals(4, encoded)
         assertEquals(3L, service.status().indexedPhotos)
     }
+    @Test fun `acknowledging an old version preserves a later change to the same photo`() {
+        install()
+        service.scan()
+        fun change(day: Int) = transaction(db) {
+            Assets.update({ Assets.id eq 1L }) { it[takenAt] = "2026-10-${day}T00:00:00" }
+        }
+        change(11)
+        val kind = PhotoIndexChanges.Kind.PHOTO
+        val first = PhotoIndexChanges.page(kind, 0)
+        assertEquals(setOf(1L), first.keys)
+        change(12)
+        PhotoIndexChanges.acknowledge(kind, first)
+        assertTrue(PhotoIndexChanges.page(kind, 0).getValue(1L) > first.getValue(1L))
+        service.scan()
+        val day = com.homephoto.server.service.PhotoDateRange.parse(mapOf("date" to "2026-10-12"))
+        assertEquals(1L, service.photos("사진", day).hits.single().id)
+        assertTrue(PhotoIndexChanges.page(kind, 0).isEmpty())
+    }
+
     @Test fun `invalid face vector is excluded and reported without blocking other faces`() {
         transaction(db) { Faces.update({ Faces.id eq 2L }) { it[embedding] = ExposedBlob(ByteArray(2048)) } }
         service.scan()

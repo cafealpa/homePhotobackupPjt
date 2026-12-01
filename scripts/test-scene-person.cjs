@@ -37,6 +37,14 @@ test('인물 그룹 0도 검색 요청에 포함하고 해제하면 전체 검�
   assert.ok(requests.some(url => url.includes('q=') && !url.includes('clusterId')));
 });
 
+test('데이터가 그대로면 상태만 다시 조회한다', async () => {
+  const { context, requests } = setup();
+  await vm.runInContext('refresh()', context);
+  requests.length = 0;
+  await vm.runInContext('refresh()', context);
+  assert.deepEqual(requests, ['/api/v1/admin/captions/status']);
+});
+
 test('인물 이름 변경을 반영하고 삭제된 선택을 전체로 바꾸지 않는다', () => {
   const { context, elements } = setup();
   vm.runInContext('clusterId = "0"; renderPeople([{clusterId:0,name:"민수"}]); renderPeople([{clusterId:0,name:"지우"}]);', context);

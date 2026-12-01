@@ -8,8 +8,17 @@ import org.springframework.web.server.ResponseStatusException
 @RestController
 @RequestMapping("/api/v1/admin/documents")
 class DocumentController(private val worker: DocumentWorker, private val search: CaptionTextSearch) {
-    @GetMapping("/status") fun status() = mapOf("worker" to worker.status(), "counts" to DocumentRepository.counts(),
-        "index" to search.documentIndexStatus())
+    private var cachedCounts: Pair<Long, Map<String, Long>>? = null
+
+    @Synchronized private fun counts() = org.jetbrains.exposed.sql.transactions.transaction {
+        val revision = DocumentRepository.revision()
+        cachedCounts?.takeIf { it.first == revision } ?: (revision to DocumentRepository.counts()).also { cachedCounts = it }
+    }
+
+    @GetMapping("/status") fun status(): Map<String, Any> {
+        val (revision, counts) = counts()
+        return mapOf("worker" to worker.status(), "counts" to counts, "index" to search.documentIndexStatus(), "revision" to revision)
+    }
     data class Control(val enabled: Boolean)
     @PostMapping("/control") fun control(@RequestBody body: Control): Map<String, Boolean> {
         DocumentRepository.enabled(body.enabled)

@@ -22,6 +22,23 @@ class UploadCapacityTest {
         `when`(disk.read()).thenReturn(UploadDiskProbe.Usage(total * gb, free * gb, incoming * gb))
     }
 
+    @Test fun `directory accounting follows received and removed files and includes orphans`(
+        @org.junit.jupiter.api.io.TempDir root: Path
+    ) {
+        val settings = AppProperties(root, "test")
+        val probe = UploadDiskProbe(settings)
+        val incoming = java.nio.file.Files.createDirectories(settings.incomingDir)
+        java.nio.file.Files.write(incoming.resolve("orphan"), ByteArray(17))
+        assertEquals(17L, probe.read().incoming)
+        val source = java.nio.file.Files.write(root.resolve("upload"), ByteArray(40))
+        val target = incoming.resolve("accepted")
+        probe.receive(source, target)
+        assertEquals(57L, probe.read().incoming)
+        probe.remove(target)
+        probe.remove(target)
+        assertEquals(17L, probe.read().incoming)
+    }
+
     @Test fun `parallel uploads cannot spend the same free space and release is idempotent`() {
         usage(free = 30)
         val start = CountDownLatch(1)

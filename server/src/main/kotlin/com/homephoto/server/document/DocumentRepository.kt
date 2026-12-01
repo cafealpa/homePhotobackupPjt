@@ -63,6 +63,10 @@ object DocumentRepository {
                 result.ocrText, result.json, text, if(result.needsReview) "1" else "0", result.reviewReason, model))
         run("UPDATE document_analysis SET document_date=NULL WHERE asset_id=? AND document_date=''", listOf(id.toString()))
     }
+    fun revision(): Long = transaction {
+        exec("SELECT documents FROM gallery_revisions WHERE id=1") { it.next(); it.getLong(1) }!!
+    }
+
     fun counts(): Map<String, Long> = transaction {
         val predicates = linkedMapOf("total" to "1=1", "unknown" to "d.asset_id IS NULL AND j.id IS NULL",
             "documents" to "d.classification='DOCUMENT' AND d.analyzed_at IS NOT NULL",

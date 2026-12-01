@@ -117,6 +117,22 @@ class AssetStorageHttpTest {
         return mapper.readTree(response.body())["id"].asLong()
     }
 
+    @Test fun `week bounds and bulk trash keep other weeks visible`() {
+        val first = create(filename = "IMG_20240202_120000.jpg")
+        val last = create(jpeg + byteArrayOf(1), "IMG_20240229_120000.jpg")
+        fun range(start: String, end: String) = mapper.readTree(
+            request("GET", "/api/v1/assets?startDate=$start&endDate=$end").body()
+        )["items"].map { it["id"].asLong() }
+        assertEquals(listOf(last), range("2024-02-29", "2024-02-29"))
+        val body = mapper.writeValueAsBytes(mapOf("assetIds" to listOf(last, last, -1L)))
+        repeat(2) {
+            val result = request("POST", "/api/v1/assets/trash", body, "application/json")
+            assertEquals(200, result.statusCode())
+            assertEquals(listOf(-1L), mapper.readTree(result.body())["failed"].map { it.asLong() })
+        }
+        assertEquals(listOf(first), range("2024-02-01", "2024-02-29"))
+    }
+
     @Test fun `queued HTTP upload is accepted while archive is offline and later stored`() {
         val offline = directory.resolve("queued-offline-archive")
         Files.move(archive, offline)

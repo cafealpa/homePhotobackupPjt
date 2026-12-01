@@ -43,10 +43,9 @@ class FaceWorker(private val props: AppProperties, private val engine: FaceEngin
                 // 모델 오류는 작업을 가져오기 전에 검사: 모든 사진을 FAILED로 만들지 않는다.
                 engine.prepare()
                 error = null
-                grouping.assignPending()
-                repeat(10) {
+                for (index in 1..10) {
                     if (!props.face.enabled || activity.blocked("FACE")) return@submit
-                    val job = queue.claim("FACE") ?: return@submit
+                    val job = queue.claim("FACE") ?: break
                     try {
                         ProcessMonitor.stage("얼굴 검출·임베딩")
                         ProcessMonitor.checkpoint()
@@ -54,7 +53,7 @@ class FaceWorker(private val props: AppProperties, private val engine: FaceEngin
                         val input = thumbnails.thumbPath(job.hash, 1600)
                         if (!Files.isRegularFile(input)) {
                             queue.deferFaceThumbnail(job.jobId)
-                            return@repeat
+                            continue
                         }
                         val faces = ProcessMonitor.cpu { engine.analyze(input) }
                         queue.complete(job.jobId, "FACE") { asset ->
@@ -71,9 +70,8 @@ class FaceWorker(private val props: AppProperties, private val engine: FaceEngin
                         queue.fail(job.jobId, "FACE", e.message)
                         log.warn("얼굴 분석 실패 asset={}: {}", job.assetId, e.message)
                     }
-                    // 매 사진 완료 후 표시 가능. 전체 큐가 비기를 기다리지 않는다.
-                    grouping.assignPending()
                 }
+                if (!activity.blocked("FACE")) grouping.assignPending()
             } catch (e: Exception) {
                 if (com.homephoto.server.service.ProcessMonitor.cancelled()) return@submit
                 pause(e)

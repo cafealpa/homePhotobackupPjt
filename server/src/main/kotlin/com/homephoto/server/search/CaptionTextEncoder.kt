@@ -39,7 +39,10 @@ class CaptionTextEncoder(private val directory: Path) : AutoCloseable {
         } catch (e: Throwable) { tok.close(); throw e }
     }
 
+    private val queryVectors = LinkedHashMap<String, FloatArray>(32, 0.75f, true)
+
     @Synchronized fun encode(text: String, query: Boolean): FloatArray {
+        if (query) queryVectors[text]?.let { return it.copyOf() }
         prepare()
         val encoded = tokenizer!!.encode((if (query) "query: " else "passage: ") + text.take(16000))
         val ids = encoded.ids
@@ -68,6 +71,10 @@ class CaptionTextEncoder(private val directory: Path) : AutoCloseable {
                 val norm = sqrt(vector.sumOf { it.toDouble() * it })
                 require(norm.isFinite() && norm > 0)
                 for (d in vector.indices) vector[d] = (vector[d] / norm).toFloat()
+                if (query) {
+                    if (queryVectors.size >= 32) queryVectors.remove(queryVectors.keys.first())
+                    queryVectors[text] = vector.copyOf()
+                }
                 return vector
             }
         } finally { inputs.values.forEach { it.close() } }
@@ -76,7 +83,7 @@ class CaptionTextEncoder(private val directory: Path) : AutoCloseable {
         prepare()
         return com.homephoto.server.document.DocumentChunks.split(text) { tokenizer!!.encode("passage: " + it).ids.size }
     }
-    @Synchronized override fun close() { session?.close(); tokenizer?.close(); session = null; tokenizer = null }
+    @Synchronized override fun close() { queryVectors.clear(); session?.close(); tokenizer?.close(); session = null; tokenizer = null }
     companion object {
         const val DIMENSION = 384
         const val ID = "multilingual-e5-small-761b726d-int8-mean512-v1"

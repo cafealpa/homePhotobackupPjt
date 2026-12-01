@@ -4,11 +4,9 @@ import com.homephoto.server.db.AlbumAssets
 import com.homephoto.server.db.Albums
 import com.homephoto.server.db.Assets
 import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.count
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.insertIgnore
@@ -46,19 +44,24 @@ class AlbumController {
 
     @GetMapping("/albums")
     fun list(): List<AlbumSummaryDto> = transaction {
-        val albums = Albums.selectAll()
-            .orderBy(Albums.createdAt to SortOrder.DESC, Albums.id to SortOrder.DESC)
-            .toList()
-
-        // 앨범별 활성 사진 수 — 휴지통·키즈노트 제외 (상세 뷰 /assets?albumId 필터와 일치해야 한다)
-        val cnt = Assets.id.count()
-        val counts: Map<Long, Long> = (AlbumAssets innerJoin Assets)
-            .select(AlbumAssets.albumId, cnt)
-            .where { Assets.deletedAt.isNull() and Assets.sourceTag.isNull() }
-            .groupBy(AlbumAssets.albumId)
-            .associate { it[AlbumAssets.albumId] to it[cnt] }
-
-        albums.map { it.toSummaryDto(counts[it[Albums.id]] ?: 0L) }
+        exec("""
+            WITH ranked AS (
+                SELECT aa.album_id, a.id,
+                    COUNT(*) OVER (PARTITION BY aa.album_id) AS n,
+                    ROW_NUMBER() OVER (PARTITION BY aa.album_id ORDER BY a.taken_at DESC,a.id DESC) AS rank
+                FROM album_assets aa JOIN assets a ON a.id=aa.asset_id
+                WHERE a.deleted_at IS NULL AND a.source IS NULL
+            )
+            SELECT al.id, al.name, COALESCE(r.n,0), COALESCE(cover.id,r.id), al.created_at
+            FROM albums al LEFT JOIN ranked r ON r.album_id=al.id AND r.rank=1
+            LEFT JOIN assets cover ON cover.id=al.cover_asset_id AND cover.deleted_at IS NULL
+            ORDER BY al.created_at DESC, al.id DESC
+        """.trimIndent(), explicitStatementType = org.jetbrains.exposed.sql.statements.StatementType.SELECT) { rows ->
+            buildList {
+                while (rows.next()) add(AlbumSummaryDto(rows.getLong(1), rows.getString(2), rows.getLong(3),
+                    rows.getLong(4).takeUnless { rows.wasNull() }, rows.getString(5)))
+            }
+        }.orEmpty()
     }
 
     @PostMapping("/albums")
@@ -140,27 +143,6 @@ class AlbumController {
     private fun findAlbum(id: Long): ResultRow =
         Albums.selectAll().where { Albums.id eq id }.firstOrNull()
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "album $id not found")
-
-    private fun ResultRow.toSummaryDto(count: Long): AlbumSummaryDto {
-        val id = this[Albums.id]
-        // 지정 커버가 유효(활성)하면 사용, 아니면 앨범 내 최신 활성 사진으로 폴백
-        val explicit = this[Albums.coverAssetId]?.takeIf { cid ->
-            Assets.selectAll().where { (Assets.id eq cid) and Assets.deletedAt.isNull() }.count() > 0
-        }
-        val cover = explicit ?: (AlbumAssets innerJoin Assets)
-            .select(Assets.id)
-            .where { (AlbumAssets.albumId eq id) and Assets.deletedAt.isNull() and Assets.sourceTag.isNull() }
-            .orderBy(Assets.takenAt to SortOrder.DESC, Assets.id to SortOrder.DESC)
-            .limit(1)
-            .firstOrNull()?.get(Assets.id)
-        return AlbumSummaryDto(
-            id = id,
-            name = this[Albums.name],
-            count = count,
-            coverAssetId = cover,
-            createdAt = this[Albums.createdAt],
-        )
-    }
 
     private fun now(): String = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
 }
