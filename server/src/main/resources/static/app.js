@@ -1019,44 +1019,64 @@ async function deletePerson(cluster) {
   }
 }
 
-let bulkReleaseBusy = false;
 async function bulkReleasePeople() {
-  if (bulkReleaseBusy) return;
-  const input = prompt("몇 장 이하의 인물을 모두 해제할까요?\n이름이 있는 인물도 포함되며 사진 원본은 유지됩니다.", "1");
-  if (input === null) return;
-  const maxPhotoCount = Number(input.trim());
-  if (!/^\d+$/.test(input.trim()) || !Number.isSafeInteger(maxPhotoCount) || maxPhotoCount < 1 || maxPhotoCount > 2147483647) {
-    alert("분류 장수는 1 이상의 정수로 입력해 주세요.");
-    return;
+  if ($("bulk-release-dialog")?.open) return;
+  const dialog = $("bulk-release-template").content.firstElementChild.cloneNode(true);
+  document.body.append(dialog);
+  const limit = dialog.querySelector("#bulk-release-limit");
+  const message = dialog.querySelector("#bulk-release-message");
+  const close = dialog.querySelector("#bulk-release-close");
+  const apply = dialog.querySelector("#bulk-release-apply");
+  let clusters;
+  function preview() {
+    const max = Number(limit.value);
+    const valid = /^\d+$/.test(limit.value) && max >= 1 && max <= 2147483647;
+    const count = valid && clusters ? clusters.filter(c => c.faceCount <= max).length : 0;
+    apply.disabled = count === 0;
+    if (!valid) message.textContent = "사진 장수는 1 이상의 정수로 입력해 주세요.";
+    else if (!clusters) message.textContent = "해제 대상을 확인하는 중…";
+    else if (count) message.textContent = `현재 대상은 ${count.toLocaleString()}명입니다. 실행 시점에 ${max}장 이하인 인물을 해제합니다.`;
+    else message.textContent = `${max}장 이하의 인물이 없습니다.`;
   }
-  const button = $("bulk-release-people-btn");
-  bulkReleaseBusy = true;
-  button.disabled = true;
-  try {
-    const clusters = await (await api("/api/v1/faces/clusters")).json();
-    const count = clusters.filter((c) => c.faceCount <= maxPhotoCount).length;
-    if (!count) {
-      alert(`${maxPhotoCount}장 이하의 인물이 없습니다.`);
-      return;
+  limit.oninput = preview;
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  dialog.oncancel = e => { if (close.disabled) e.preventDefault(); };
+  apply.onclick = async () => {
+    if (apply.disabled) return;
+    const maxPhotoCount = Number(limit.value);
+    apply.disabled = limit.disabled = close.disabled = true;
+    message.textContent = "인물을 해제하는 중…";
+    try {
+      const result = await (await api("/api/v1/faces/clusters/bulk-release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ maxPhotoCount }),
+      }, true)).json();
+      cancelMerge();
+      if (state.view === "people") await loadPeople();
+      message.textContent = `인물 ${result.releasedClusters.toLocaleString()}명을 해제했습니다.`;
+      apply.hidden = true;
+      close.textContent = "닫기";
+    } catch (e) {
+      message.textContent = `일괄 해제 실패: ${e.message}`;
+      apply.disabled = limit.disabled = false;
+    } finally {
+      close.disabled = false;
     }
-    if (!confirm(`${maxPhotoCount}장 이하의 인물 약 ${count.toLocaleString()}명을 모두 해제할까요?\n이름이 있는 인물도 포함됩니다. 사진 원본은 유지됩니다.\n실행 시점의 최신 분류 장수를 기준으로 처리합니다.`)) return;
-    button.textContent = "해제 중…";
-    const result = await (await api("/api/v1/faces/clusters/bulk-release", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ maxPhotoCount }),
-    })).json();
-    cancelMerge();
-    if (state.view === "people") await loadPeople();
-    alert(`인물 ${result.releasedClusters.toLocaleString()}명을 해제했습니다.`);
+  };
+  dialog.showModal();
+  preview();
+  try {
+    clusters = await (await api("/api/v1/faces/clusters", {}, true)).json();
+    if (dialog.open) preview();
   } catch (e) {
-    alert(`일괄 해제 실패: ${e.message}`);
-  } finally {
-    bulkReleaseBusy = false;
-    button.disabled = false;
-    button.textContent = "인물 일괄 해제";
+    limit.disabled = true;
+    close.textContent = "닫기";
+    message.textContent = `해제 대상 조회 실패: ${e.message}`;
   }
 }
+
 $("bulk-release-people-btn").addEventListener("click", bulkReleasePeople);
 
 // 인물 상세 오른쪽 합치기 패널
@@ -2211,6 +2231,7 @@ $("lightbox").addEventListener("touchend", (e) => {
 }, { passive: true });
 
 document.addEventListener("keydown", (e) => {
+  if ($("bulk-release-dialog")?.open) return;
   if (e.key === "Escape" && !$("person-merge-panel").classList.contains("hidden") && state.lightboxIndex === null) {
     closePersonMergePanel();
     return;
@@ -3085,6 +3106,11 @@ $("imp-stop").addEventListener("click", async () => {
 // 뒤로 가기 = 열린 레이어를 ESC처럼 한 겹 닫기 → 하위 메뉴면 상위 메뉴로 →
 // 타임라인 최상위에서만 실제로 페이지를 떠난다.
 function handleBack() {
+  const releaseDialog = $("bulk-release-dialog");
+  if (releaseDialog?.open) {
+    if (!$("bulk-release-close").disabled) releaseDialog.close();
+    return true;
+  }
   if (!$("album-picker").classList.contains("hidden")) { closeAlbumPicker(); return true; }
   if (!$("person-picker").classList.contains("hidden")) { closePersonPicker(); return true; }
   if (state.lightboxIndex !== null) { closeLightbox(); return true; }

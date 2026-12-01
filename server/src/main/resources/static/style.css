@@ -1427,3 +1427,17 @@ body {
   #person-merge-search { font-size: 16px; }
   #topbar:has(#person-merge-open:not(.hidden)) { flex-wrap: wrap; }
 }
+#bulk-release-dialog {
+  margin:auto; width:min(390px,94vw); padding:20px; color:#eee; background:#202124;
+  border:1px solid #505259; border-radius:12px; line-height:1.5;
+}
+#bulk-release-dialog::backdrop { background:#0009; }
+#bulk-release-dialog h2 { font-size:1.15rem; }
+#bulk-release-dialog label { display:grid; gap:6px; margin-top:14px; }
+#bulk-release-dialog p { margin-top:10px; }
+#bulk-release-dialog input, #bulk-release-dialog button {
+  padding:8px 12px; font:inherit; color:inherit; background:#292b30; border:1px solid #555; border-radius:6px;
+}
+#bulk-release-dialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
+#bulk-release-dialog button { cursor:pointer; }
+#bulk-release-dialog button:disabled { cursor:default; opacity:.5; }
