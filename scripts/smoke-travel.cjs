@@ -85,6 +85,21 @@ async function run() {
     } finally { latePhoto.close(); }
     await click("여행 만들기");
     await expect(root.locator(".tr-stats")).toContainText("2장");
+    await click("대표 사진 변경");
+    const coverPicker = root.getByRole("dialog");
+    await expect(coverPicker.locator('[aria-current="true"] img')).toHaveAttribute("src",/assets\/1\/thumb/);
+    await coverPicker.getByRole("button",{name:"취소"}).click();
+    await expect(root.locator(".tr-hero img")).toHaveAttribute("src",/assets\/1\/thumb/);
+    await click("대표 사진 변경");
+    await coverPicker.locator(".tr-grid button").nth(1).click();
+    await expect(root.locator(".tr-hero img")).toHaveAttribute("src",/assets\/2\/thumb/);
+    await page.reload();
+    await expect(root.locator(".tr-hero img")).toHaveAttribute("src",/assets\/2\/thumb/);
+    await click("감성 앨범");
+    await expect(root.locator(".tr-album-cover img")).toHaveAttribute("src",/assets\/2\/thumb/);
+    await click("← 여행 목록");
+    await expect(root.locator(".tr-trip img")).toHaveAttribute("src",/assets\/2\/thumb/);
+    await root.locator(".tr-trip").click();
     await expect.poll(async () => (await page.request.get(`${url}/api/v1/assets/1/thumb?size=1600`)).status(),
       {timeout:30000}).toBe(200);
     await root.locator("#tr-photos .tr-grid button").first().click();

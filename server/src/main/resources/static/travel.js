@@ -153,7 +153,9 @@ const travel = (() => {
       <div class="tr-columns" id="tr-events"></div><h3>날짜별 여행 기록</h3><div id="tr-days"></div>
       <div class="tr-columns"><section class="tr-card" id="tr-photos"></section><section class="tr-card" id="tr-position"></section></div>
       <section class="tr-card" id="tr-note"></section><p class="tr-error" role="alert"></p>`;
-    image(root.querySelector(".tr-cover"), t.cover, `${i.title} 대표 사진`);
+    const cover = root.querySelector(".tr-hero .tr-cover");
+    image(cover, t.cover, `${i.title} 대표 사진`);
+    if (photos.length) cover.append(button("대표 사진 변경", () => travelEditor.changeCover(data)));
     root.querySelector(".tr-tools").append(button("← 여행 목록", () => go("list")),
       button("사진 추가 · 제외", () => go(`${id}/photos`)), button("여행 정보 편집", () => go(`${id}/info`)));
     for (const [kind,title] of [["FLIGHT","항공편"],["STAY","숙박"]]) {

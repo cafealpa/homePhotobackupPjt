@@ -198,7 +198,7 @@ const travelEditor = (() => {
         preview.replaceChildren();
         image(preview,coverId,"저장할 대표 사진");
         markDirty();
-      });
+      }, coverId ?? t.cover);
     }));
     const bar = footer(id,"여행 정보 저장", () => {
       const info = readInfo(form);
@@ -271,8 +271,13 @@ const travelEditor = (() => {
     el.querySelector("footer").append(button("취소", () => el.close()));
     return el;
   }
-  function choosePhoto(rows,chosen) {
-    const el = dialog("여행 사진 선택");
+  function changeCover(data) {
+    const {id, revision, cover} = data.summary;
+    choosePhoto(data.photos, photoId =>
+      save(() => request(`/${id}/cover`, "PUT", {revision, photoId}), String(id)), cover);
+  }
+  function choosePhoto(rows,chosen,currentCover) {
+    const el = dialog(currentCover === undefined ? "여행 사진 선택" : "대표 사진으로 지정할 사진 선택");
     const body = el.querySelector(".tr-fields");
     body.className = "";
     let page = 0;
@@ -282,6 +287,10 @@ const travelEditor = (() => {
         const tile = button("",() => { el.close(); chosen(row.id); });
         image(tile,row.id,`${row.takenAt} 사진`);
         tile.append(document.createTextNode(row.takenAt.slice(5,16).replace("T"," ")));
+        if (row.id === currentCover) {
+          tile.setAttribute("aria-current","true");
+          tile.append(document.createElement("br"),"현재 대표 사진");
+        }
         body.firstChild.append(tile);
       }
       if (page > 0) body.append(button("이전",()=>{page--;draw();}));
@@ -345,5 +354,5 @@ const travelEditor = (() => {
         {revision,event:{...fields,kind,photoId}}),String(id),el);
     });
   }
-  return {create,info,photos,note,event};
+  return {create,info,photos,note,event,changeCover};
 })();
