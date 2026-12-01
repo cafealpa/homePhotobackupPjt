@@ -133,6 +133,7 @@ const travelEditor = (() => {
   function create() {
     start("새 여행 만들기","list");
     const form = infoForm();
+    form.classList.add("tr-create-form");
     const search = button("사진 검색",run,true);
     form.append(search);
     const box = section("선택할 사진");

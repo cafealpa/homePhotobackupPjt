@@ -48,6 +48,7 @@
 }
 .tr-fields label:has(textarea), .tr-fields h3 { grid-column:1/-1; }
 .tr-fields > button { align-self:end; }
+.tr-create-form > label:has([name="title"]) { grid-column:1/-1; }
 .tr-grid { grid-template-columns:repeat(auto-fill,minmax(min(108px,100%),1fr)); gap:8px; margin-top:8px; }
 .tr-grid button, .tr-tile { min-width:0; font-size:.82rem; text-align:center; }
 #travel-view .tr-grid button, .tr-tile { padding:3px; border-radius:8px; }
@@ -96,6 +97,8 @@
   .tr-album-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
   .tr-album-grid button:first-child { grid-row:auto; }
   .tr-columns, .tr-hero, .tr-fields { grid-template-columns:minmax(0,1fr); }
+  .tr-create-form { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tr-create-form > :not(label:has(input[type="date"])) { grid-column:1/-1; }
   .tr-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #layout:has(#travel-view:not(.hidden)) { grid-template-columns:minmax(0,1fr); }
   #sidebar { min-width:0; overflow-x:auto; justify-content:flex-start; }
