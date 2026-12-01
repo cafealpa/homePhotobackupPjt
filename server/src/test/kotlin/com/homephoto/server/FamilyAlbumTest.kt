@@ -100,6 +100,19 @@ class FamilyAlbumTest {
         assertFailsWith<IllegalArgumentException> { service.detail("bad", "2026-10-05") }
         assertFailsWith<IllegalArgumentException> { service.detail("WEEKLY", "nonsense") }
     }
+    @Test fun `manual album batch counts only new active links across chunk boundaries`() {
+        val albums = AlbumController()
+        val album = albums.create(CreateAlbumRequest("선택"))
+        val first = photo("first", "2026-10-05")
+        val second = photo("second", "2026-10-06")
+        val trashed = photo("trashed", "2026-10-07", deleted = true)
+        val ids = listOf(first, first, trashed) + (-500L..-1L) + second
+        val selection = AlbumAssetsRequest(ids)
+        assertEquals(mapOf("added" to 2, "requested" to ids.size), albums.addAssets(album.id, selection))
+        assertEquals(mapOf("added" to 0, "requested" to ids.size), albums.addAssets(album.id, selection))
+        assertEquals(2L, albums.list().single().count)
+    }
+
     @Test fun `migration is idempotent and preserves manual albums`() {
         val old = AlbumController().create(CreateAlbumRequest("기존 앨범"))
         DatabaseMigrations().migrate(); DatabaseMigrations().migrate()

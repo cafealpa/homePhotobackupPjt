@@ -162,10 +162,8 @@ function switchView(view, options = {}) {
   if (view !== "settings") stopImportPolling();
 
   if (view === "travel") {
-    state.loadGen++;
+    invalidateGalleryRequests();
     state.items = [];
-    state.loading = false;
-    state.loadingNewer = false;
     state.reachedEnd = true;
     $("loading").classList.add("hidden");
     $("status").textContent = "";
@@ -176,6 +174,7 @@ function switchView(view, options = {}) {
     // 임포트는 서버에서 도는 작업이라, 다른 화면에 있다 돌아와도 진행 상황이 그대로 이어진다
     startImportPolling();
   } else if (view === "map") {
+    invalidateGalleryRequests();
     $("grid").innerHTML = "";
     $("status").textContent = "";
     state.items = [];
@@ -432,6 +431,16 @@ function createCell(asset, index) {
   return cell;
 }
 
+let galleryRequests = new AbortController();
+function invalidateGalleryRequests() {
+  galleryRequests.abort();
+  galleryRequests = new AbortController();
+  state.loadGen++;
+  state.loading = false;
+  state.loadingNewer = false;
+  $("loading").classList.add("hidden");
+}
+
 async function loadMore() {
   if (state.loading || state.reachedEnd || state.view === "people" || state.view === "albums" || state.view === "devices" || state.view === "trash" || state.view === "settings") return;
   if (state.view === "map" && !state.mapBounds) return; // 지도 뷰는 클러스터 패널이 열려 있을 때만
@@ -448,7 +457,7 @@ async function loadMore() {
     if (state.view === "map") {
       for (const [k, v] of Object.entries(state.mapBounds)) params.set(k, String(v));
     }
-    const page = await (await api(`/api/v1/assets?${params}`)).json();
+    const page = await (await api(`/api/v1/assets?${params}`, { signal: galleryRequests.signal })).json();
     if (gen !== state.loadGen || dayViewerOpen) return; // 그 사이 뷰가 바뀌었거나 다시 로드됨 — 늦은 응답은 버린다
     const startIndex = state.items.length;
     state.items.push(...page.items);
@@ -472,7 +481,7 @@ async function loadMore() {
     }
     checkTopSentinel(); // 연도 점프 직후: 위쪽도 미리 한 페이지 채워 둔다
   } catch (e) {
-    console.error("loadMore failed", e);
+    if (e.name !== "AbortError") console.error("loadMore failed", e);
   } finally {
     if (gen === state.loadGen) {
       state.loading = false;
@@ -489,14 +498,14 @@ async function loadNewer() {
   const gen = state.loadGen;
   try {
     const params = new URLSearchParams({ limit: "200", after: state.prevCursor });
-    const page = await (await api(`/api/v1/assets?${params}`)).json();
+    const page = await (await api(`/api/v1/assets?${params}`, { signal: galleryRequests.signal })).json();
     if (gen !== state.loadGen || dayViewerOpen) return;
     state.prevCursor = page.prevCursor;
     if (!page.prevCursor) state.reachedStart = true;
     prependItems(page.items);
     checkTopSentinel(); // 한 페이지가 짧아 여전히 상단 근처면 이어서
   } catch (e) {
-    console.error("loadNewer failed", e);
+    if (e.name !== "AbortError") console.error("loadNewer failed", e);
   } finally {
     if (gen === state.loadGen) state.loadingNewer = false;
   }
@@ -510,9 +519,7 @@ function checkTopSentinel() {
 }
 
 function resetAndLoad(startCursor) {
-  state.loadGen++;
-  state.loading = false;
-  state.loadingNewer = false;
+  invalidateGalleryRequests();
   state.items = [];
   state.cursor = startCursor;
   state.reachedEnd = false;
@@ -609,6 +616,8 @@ async function refreshClusters() {
 
 /** 핀 클릭 → 하단 패널. 클러스터 멤버 실좌표의 min/max를 그대로 bbox 필터로 사용 */
 function openMapPanel(cluster) {
+  invalidateGalleryRequests();
+  $("empty").classList.add("hidden");
   state.mapBounds = {
     minLat: cluster.minLat, maxLat: cluster.maxLat,
     minLon: cluster.minLon, maxLon: cluster.maxLon,
@@ -625,6 +634,7 @@ function openMapPanel(cluster) {
 function closeMapPanel() {
   $("map-panel").classList.remove("open");
   if (state.mapBounds === null) return;
+  invalidateGalleryRequests();
   state.mapBounds = null;
   state.items = [];
   state.cursor = null;

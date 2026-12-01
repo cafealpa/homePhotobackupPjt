@@ -102,6 +102,20 @@ class GooglePhotosPublicationQueueTest {
         assertEquals(3, queue.enqueueAll().enqueued)
     }
 
+    @Test fun `selection distinguishes duplicate missing excluded existing and cancelled rows in one batch`() {
+        val fresh = add(false)
+        val cancelled = add(false)
+        val existing = add(false)
+        val excluded = add(false)
+        val video = addVideo().first
+        queue.enqueue(listOf(cancelled, existing))
+        assertTrue(queue.cancel(cancelled))
+        filenames.add(listOf(transaction { Assets.selectAll().where { Assets.id eq excluded }.single()[Assets.originalFilename] }))
+        val ids = listOf(fresh, fresh, cancelled, existing, excluded, video, -1L)
+        assertEquals(GooglePhotosPublicationQueue.Enqueued(2, 1, 2, 1), queue.enqueue(ids))
+        assertEquals(GooglePhotosPublicationQueue.Enqueued(0, 3, 2, 1), queue.enqueue(ids))
+    }
+
     @Test fun `Takeout uses original title including long names rather than truncated JSON filenames and ignores albums`() {
         val directory = Files.createDirectories(temp.resolve("Takeout/Google Photos/Photos from 2024"))
         val name = "this-is-a-long-original-name-that-is-longer-than-the-export-json-filename.jpg"

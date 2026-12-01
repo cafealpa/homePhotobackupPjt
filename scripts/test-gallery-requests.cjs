@@ -54,6 +54,33 @@ test('여정 응답 역전·닫기 뒤에도 원래 목록과 커서를 복원�
   assert.deepEqual(state, {items: [{id: 99}], cursor: 'original', reachedEnd: false});
 });
 
+test('지도 핀 전환과 닫기는 이전 사진 조회를 취소하고 늦은 응답을 버린다', async () => {
+  const requests = [], rendered = [];
+  const state = {view: 'map', mapBounds: null, loadGen: 0};
+  const context = vm.createContext({
+    URLSearchParams, AbortController, state, dayViewerOpen: false, checkTopSentinel() {},
+    $: () => ({classList: {add() {}, remove() {}}}),
+    renderMapPanelItems: items => rendered.push(...items.map(item => item.id)),
+    api: (url, {signal}) => new Promise(resolve => requests.push({url, signal,
+      finish: id => resolve({json: async () => ({items: [{id}], nextCursor: null})})})),
+  });
+  install(context, 'let galleryRequests =', '/** 최신 방향');
+  install(context, 'function openMapPanel', '/** renderItems');
+  const open = lat => context.openMapPanel({minLat: lat, maxLat: lat+1, minLon: 0, maxLon: 1, count: 1});
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  open(10); open(50);
+  assert.deepEqual(requests.map(r => new URL(r.url, 'http://test').searchParams.get('minLat')), ['10','50']);
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].finish(10); await settle();
+  assert.equal(state.loading, true);
+  requests[1].finish(50); await settle();
+  open(90); context.closeMapPanel();
+  assert.equal(requests[2].signal.aborted, true);
+  requests[2].finish(90); await settle();
+  assert.deepEqual(rendered, [50]);
+  assert.equal(state.items.length, 0);
+});
+
 test('기기 이름 변경은 PUT 응답 하나로 캐시와 표시 이름을 갱신한다', async () => {
   const calls = [];
   const context = vm.createContext({

@@ -30,27 +30,44 @@ class GooglePhotosPublicationQueue(private val props: AppProperties, private val
     fun enqueue(ids: List<Long>): Enqueued {
         require(ids.size in 1..1000) { "한 번에 1~1000개 자산을 선택하세요." }
         return transaction {
-            var added = 0; var existing = 0; var skipped = 0; var excluded = 0
-            for (id in ids.distinct()) {
-                val asset = Assets.selectAll().where { Assets.id eq id }.firstOrNull()
-                if (asset == null || asset[Assets.deletedAt] != null || asset[Assets.purgedAt] != null ||
-                    (asset[Assets.mediaType] != "PHOTO" && !props.googlePhotos.includeVideos)) { skipped++; continue }
-                val row = P.selectAll().where { P.assetId eq id }.firstOrNull()
-                if ((row == null || row[P.status] == "CANCELLED") && Names.selectAll().where { Names.filename eq asset[Assets.originalFilename] }.any()) {
-                    excluded++; continue
+            var added = 0
+            var skipped = 0
+            var excluded = 0
+            val selected = ids.distinct()
+            val timestamp = now()
+            val source = (Assets leftJoin P).join(Names, JoinType.LEFT, Assets.originalFilename, Names.filename)
+            for (batch in selected.chunked(500)) {
+                val eligible = source.select(Assets.id, P.status, P.mediaItemId, Names.filename).where {
+                    (Assets.id inList batch) and Assets.deletedAt.isNull() and Assets.purgedAt.isNull() and
+                        (if (props.googlePhotos.includeVideos) Op.TRUE else Assets.mediaType eq "PHOTO")
+                }.toList()
+                skipped += batch.size - eligible.size
+                val newIds = mutableListOf<Long>()
+                val cancelledIds = mutableListOf<Long>()
+                for (row in eligible) {
+                    val status = row.getOrNull(P.status)
+                    if (status != null && status != "CANCELLED") continue
+                    when {
+                        row.getOrNull(Names.filename) != null -> excluded++
+                        status == null -> newIds.add(row[Assets.id])
+                        row[P.mediaItemId] == null -> cancelledIds.add(row[Assets.id])
+                    }
                 }
-                if (row == null) {
-                    val written = P.insertIgnore {
-                        it[assetId] = id; it[renditionVersion] = GooglePhotosExport.VERSION
-                        it[createdAt] = now(); it[updatedAt] = now()
-                    }.insertedCount
-                    if (written > 0) added++ else existing++
-                } else if (row[P.status] == "CANCELLED" && row[P.mediaItemId] == null) {
-                    P.update({ (P.assetId eq id) and (P.status eq "CANCELLED") }) { it[status] = "PENDING"; it[attempts] = 0; it[updatedAt] = now() }
-                    added++
-                } else existing++
+                if (newIds.isNotEmpty()) {
+                    val candidates = Assets.select(Assets.id, stringLiteral(GooglePhotosExport.VERSION),
+                        stringLiteral(timestamp).alias("created_at"), stringLiteral(timestamp).alias("updated_at"))
+                        .where { Assets.id inList newIds }
+                    added += P.insertIgnore(candidates, columns = listOf(P.assetId, P.renditionVersion, P.createdAt, P.updatedAt)) ?: 0
+                }
+                if (cancelledIds.isNotEmpty()) {
+                    added += P.update({ (P.assetId inList cancelledIds) and (P.status eq "CANCELLED") and P.mediaItemId.isNull() }) {
+                        it[status] = "PENDING"
+                        it[attempts] = 0
+                        it[updatedAt] = timestamp
+                    }
+                }
             }
-            Enqueued(added, existing, skipped, excluded)
+            Enqueued(added, selected.size - added - skipped - excluded, skipped, excluded)
         }
     }
 

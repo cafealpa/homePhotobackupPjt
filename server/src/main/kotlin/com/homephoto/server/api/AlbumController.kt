@@ -10,7 +10,9 @@ import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.insertIgnore
+import org.jetbrains.exposed.sql.longLiteral
 import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.stringLiteral
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
 import org.springframework.http.HttpStatus
@@ -107,18 +109,11 @@ class AlbumController {
                 throw ResponseStatusException(HttpStatus.CONFLICT, "가족 앨범의 사진 추가는 앱의 가족 앨범 편집에서 진행해 주세요.")
             }
             // SQLite JDBC는 FK를 강제하지 않으므로 실재하는 활성 자산만 걸러 고아 행을 막는다
-            val valid = Assets.select(Assets.id)
-                .where { (Assets.id inList request.assetIds) and Assets.deletedAt.isNull() }
-                .map { it[Assets.id] }
             val addedAt = now()
-            var added = 0
-            for (assetId in valid) {
-                val result = AlbumAssets.insertIgnore {
-                    it[albumId] = id
-                    it[AlbumAssets.assetId] = assetId
-                    it[AlbumAssets.addedAt] = addedAt
-                }
-                if (result.insertedCount > 0) added++
+            val added = request.assetIds.distinct().chunked(500).sumOf { batch ->
+                val candidates = Assets.select(longLiteral(id), Assets.id, stringLiteral(addedAt))
+                    .where { (Assets.id inList batch) and Assets.deletedAt.isNull() }
+                AlbumAssets.insertIgnore(candidates, columns = listOf(AlbumAssets.albumId, AlbumAssets.assetId, AlbumAssets.addedAt)) ?: 0
             }
             mapOf("added" to added, "requested" to request.assetIds.size)
         }
