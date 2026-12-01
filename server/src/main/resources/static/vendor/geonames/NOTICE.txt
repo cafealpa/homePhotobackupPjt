@@ -1,0 +1,8 @@
+Nearby place names and coordinates are derived from GeoNames, licensed under CC BY 4.0.
+https://www.geonames.org/
+https://creativecommons.org/licenses/by/4.0/
+
+Sources: cities500.zip (worldwide), JP.zip and KR.zip (additional neighbourhoods,
+stations, museums and parks), from https://download.geonames.org/export/dump/
+Home Photo extracts names and coordinates, prefers available Korean names, and
+groups the records by longitude. Rebuild with scripts/build-travel-places.py.

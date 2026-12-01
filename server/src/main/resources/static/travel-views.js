@@ -5,6 +5,15 @@ const travelViews = (() => {
   const dayOf = photo => photo.takenAt.slice(0, 10);
   const timeOf = photo => photo.takenAt.slice(11, 16);
 
+  function dayButton(label, direction, move) {
+    const control = button("", move);
+    control.className = "tr-day-arrow";
+    control.setAttribute("aria-label", label);
+    control.title = label;
+    control.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-chevron-${direction}"/></svg>`;
+    return control;
+  }
+
   function photoButton(photo, label, open, large = false) {
     const tile = button("", open);
     tile.className = "tr-view-photo";
@@ -33,10 +42,11 @@ const travelViews = (() => {
     const token = travel.token();
     root.innerHTML = `<header class="tr-heading"><div><h2>${esc(info.title)}</h2>
       <p>${info.start} ~ ${info.end} · 촬영 위치</p></div></header>
-      <section class="tr-card tr-atlas"><div class="tr-tools"><label>촬영 날짜 <input type="date" min="${info.start}" max="${info.end}"></label></div>
+      <section class="tr-card tr-atlas"><div class="tr-tools"><label for="tr-map-date">촬영 날짜</label>
+      <div class="tr-day-controls"><input id="tr-map-date" type="date" min="${info.start}" max="${info.end}"></div></div>
       <p role="status">촬영 위치를 불러오는 중…</p><div class="tr-map-stage"></div></section>
       <section class="tr-card tr-location-photos"><header><h3>촬영 지점별 사진</h3><label>촬영 지점 <select></select></label></header>
-      <div class="tr-location-results"></div></section>`;
+      <div class="tr-location-results"></div><small class="tr-place-source" hidden><span>주변 지명</span> · <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></small></section>`;
     root.querySelector("header").append(button("← 여행 목록", () => go("list")));
     const date = root.querySelector("input");
     const locations = root.querySelector("select");
@@ -46,11 +56,27 @@ const travelViews = (() => {
     const stamps = new Map(photos.map(photo => [photo.id, photo]));
     const all = (await request(`/${id}/pins`)).filter(pin => stamps.has(pin.id));
     if (token !== travel.token()) return;
+    const points = new Map();
+    for (const pin of all) {
+      const key = `${pin.lat},${pin.lon}`;
+      if (!points.has(key)) points.set(key, {key, lat:pin.lat, lon:pin.lon, number:points.size + 1});
+    }
+    const placeSource = root.querySelector(".tr-place-source");
     const canvas = document.createElement("div");
     canvas.className = "tr-map";
     stage.append(canvas);
     let groups, filtered, map;
     const pageSize = 24;
+    function moveDate(direction) {
+      date.value = date.value && date.validity.valid
+        ? travel.fromDay(numDay(date.value) + direction)
+        : direction > 0 ? info.start : info.end;
+      filter();
+    }
+    const previous = dayButton("이전 날짜", "left", () => moveDate(-1));
+    const next = dayButton("다음 날짜", "right", () => moveDate(1));
+    date.before(previous);
+    date.after(next);
     date.parentElement.after(button("전체 기간", () => { date.value = ""; filter(); }));
     date.onchange = () => { if (date.reportValidity()) filter(); };
     locations.onchange = () => {
@@ -64,26 +90,58 @@ const travelViews = (() => {
     };
 
     async function filter() {
+      previous.disabled = date.value === info.start;
+      next.disabled = date.value === info.end;
       filtered = date.value ? all.filter(pin => dayOf(stamps.get(pin.id)) === date.value) : all;
       groups = new Map();
       for (const pin of filtered) {
         const key = `${pin.lat},${pin.lon}`;
-        if (!groups.has(key)) groups.set(key, {key, lat:pin.lat, lon:pin.lon, photos:[]});
+        if (!groups.has(key)) groups.set(key, {...points.get(key), photos:[]});
         groups.get(key).photos.push(pin);
       }
       locations.replaceChildren(new Option("모든 촬영 지점", ""));
-      const title = g => `${g.lat}, ${g.lon} · 사진 ${g.photos.length}장`;
-      for (const g of groups.values()) locations.add(new Option(title(g), g.key));
+      for (const g of groups.values()) {
+        g.option = new Option(locationLabel(g), g.key);
+        locations.add(g.option);
+      }
       locations.disabled = !groups.size;
       status.textContent = groups.size ? `GPS 사진 ${filtered.length}장 · 촬영 좌표 ${groups.size}곳` : "위치 정보가 있는 여행 사진이 없어요.";
       canvas.hidden = !groups.size;
       showPhotos(0);
       if (groups.size) {
-        map = await travel.drawMap(canvas, [...groups.values()], title, group => {
+        const visible = groups;
+        resolvePlaces(visible);
+        const drawn = await travel.drawMap(canvas, [...visible.values()], locationLabel, group => {
           locations.value = group.key;
           showPhotos(0);
           results.scrollIntoView({block:"nearest"});
-        });
+        }, (group, marker) => { group.marker = marker; });
+        if (visible === groups) map = drawn;
+      }
+      placeSource.hidden = !groups.size;
+    }
+    function locationLabel(group) {
+      const name = points.get(group.key).name;
+      const label = name ? `${group.number}. ${name}`
+        : `촬영 지점 ${group.number}${name === null ? " (주변 지명 없음)" : ""}`;
+      return `${label} · 사진 ${group.photos.length}장`;
+    }
+    async function resolvePlaces(visible) {
+      try {
+        await travelPlaces.load(visible.values());
+      } catch {
+        if (visible === groups && locations.isConnected) {
+          placeSource.firstElementChild.textContent = "지명 자료를 불러올 수 없어 촬영 지점을 번호로 표시해요.";
+        }
+        return;
+      }
+      if (visible !== groups || !locations.isConnected) return;
+      placeSource.firstElementChild.textContent = "주변 지명";
+      for (const group of visible.values()) {
+        const point = points.get(group.key);
+        if (point.name === undefined) point.name = travelPlaces.nearby(point.lat, point.lon);
+        group.option.text = locationLabel(group);
+        group.marker?.setTitle(group.option.text);
       }
     }
     function showPhotos(page) {
@@ -120,15 +178,14 @@ const travelViews = (() => {
       <div class="tr-tools tr-chapters"></div><section class="tr-chapter"></section>`;
     if (summary.cover) root.querySelector("header").prepend(thumbImg(summary.cover, `${info.title} 대표 사진`, "high", 1600));
     const controls = root.querySelector(".tr-chapters");
-    controls.append(button("← 여행 목록", () => go("list")));
     const chapter = root.querySelector(".tr-chapter");
     if (!dates.length) { chapter.textContent = "여행에 사진이나 날짜별 메모를 추가하면 앨범에 표시돼요."; return; }
     const select = document.createElement("select");
     const label = document.createElement("label");
     label.append("날짜별 기록 ", select);
     for (const day of dates) select.add(new Option(day, day));
-    const previous = button("이전 날 기록", () => change(select.selectedIndex - 1));
-    const next = button("다음 날 기록", () => change(select.selectedIndex + 1));
+    const previous = dayButton("이전 날 기록", "left", () => change(select.selectedIndex - 1));
+    const next = dayButton("다음 날 기록", "right", () => change(select.selectedIndex + 1));
     controls.append(previous, label, next);
     select.onchange = () => change(select.selectedIndex);
     function change(index) {
@@ -142,7 +199,7 @@ const travelViews = (() => {
       const spread = chapter.lastChild;
       if (!count) { spread.textContent = "이날은 메모만 남겼어요."; return; }
       async function showPage(page) {
-        const pageSize = 12;
+        const pageSize = 50;
         const frame = document.createElement("div");
         frame.setAttribute("aria-live", "polite");
         frame.textContent = "사진을 불러오는 중…";

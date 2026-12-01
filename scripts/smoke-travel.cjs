@@ -133,6 +133,7 @@ async function run() {
     await expect(root.locator(".tr-hero img")).toHaveAttribute("src",/assets\/2\/thumb/);
     await click("감성 앨범");
     await expect(root.locator(".tr-album-cover img")).toHaveAttribute("src",/assets\/2\/thumb/);
+    await expect(root.locator(".tr-view-nav").getByRole("button",{name:"← 여행 목록"})).toBeVisible();
     await click("← 여행 목록");
     await expect(root.locator(".tr-trip img")).toHaveAttribute("src",/assets\/2\/thumb/);
     await root.locator(".tr-trip").click();
@@ -156,15 +157,35 @@ async function run() {
     await click("여행 지도");
     await expect(root.getByRole("status")).toHaveText("GPS 사진 2장 · 촬영 좌표 2곳");
     await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(2);
+    const location = root.getByRole("combobox",{name:"촬영 지점"});
+    const namedOption = location.locator("option").filter({hasText:/^\d+\. .+ 인근 \(.+\) · 사진/}).first();
+    await expect(namedOption).toBeAttached({timeout:15000});
+    if (mapsKeyFile) {
+      await expect(root.getByRole("button",{name:await namedOption.textContent(), exact:true})).toHaveCount(1);
+    }
     if (mapsKeyFile) await root.locator(".photo-map-marker").first().click();
     else await root.getByRole("combobox",{name:"촬영 지점"}).selectOption("35,139");
     await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(1);
     await root.locator(".tr-location-results .tr-view-photo").click();
     await expect(page.locator("#lightbox")).toBeVisible();
     await page.locator("#lb-close").click();
-    await root.getByLabel("촬영 날짜").fill("2025-01-02");
+    const date = root.getByLabel("촬영 날짜");
+    const prevDay = root.getByRole("button",{name:"이전 날짜",exact:true});
+    const nextDay = root.getByRole("button",{name:"다음 날짜",exact:true});
+    await nextDay.click();
+    await expect(date).toHaveValue("2025-01-01");
+    await expect(prevDay).toBeDisabled();
+    await nextDay.click();
+    await expect(date).toHaveValue("2025-01-02");
     await expect(root.getByRole("status")).toHaveText("위치 정보가 있는 여행 사진이 없어요.");
     await click("전체 기간");
+    await prevDay.click();
+    await expect(date).toHaveValue("2025-01-03");
+    await expect(nextDay).toBeDisabled();
+    await prevDay.click();
+    await expect(date).toHaveValue("2025-01-02");
+    await date.fill("2025-01-01");
+    await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(2);
     await page.reload();
     await expect(root.getByRole("button",{name:"여행 지도",exact:true})).toHaveAttribute("aria-pressed","true");
     await click("감성 앨범");
@@ -200,7 +221,10 @@ async function run() {
     await expect(root.locator("#tr-note")).toContainText("휴식");
     await click("감성 앨범");
     await expect(root.locator(".tr-album-grid button")).toHaveCount(3);
+    await expect(root.getByRole("button",{name:"이전 날 기록"})).toBeDisabled();
+    await expect(root.getByRole("button",{name:"다음 날 기록"}).locator("svg")).toBeVisible();
     await click("다음 날 기록");
+    await expect(root.getByRole("button",{name:"다음 날 기록"})).toBeDisabled();
     await expect(root.locator(".tr-chapter")).toContainText("휴식");
     await expect(root.locator(".tr-chapter")).toContainText("이날은 메모만 남겼어요.");
     await click("여행 지도");
@@ -259,16 +283,19 @@ async function run() {
     await click("여행 정보 편집");
     await click("이 여행 삭제");
     await expect(root.locator(".tr-trip")).toHaveCount(1);
+    await upload(51);
+    await expect.poll(async () => (await page.request.get(`${url}/api/v1/assets/51/thumb?size=1600`)).status(),
+      {timeout:60000}).toBe(200);
     const spreadTrip = await page.request.post(`${url}/api/v1/trips`, {data:{
-      info:{title:"여러 쪽 앨범",start:"2025-01-01",end:"2025-01-01"},photoIds:Array.from({length:13},(_,i)=>i+1)}});
+      info:{title:"여러 쪽 앨범",start:"2025-01-01",end:"2025-01-01"},photoIds:Array.from({length:51},(_,i)=>i+1)}});
     if (!spreadTrip.ok()) throw Error("앨범 검증 여행 생성 실패");
     await page.goto(`${url}/?trip=${(await spreadTrip.json()).id}/album`);
-    await expect(root.locator(".tr-album-grid button")).toHaveCount(12);
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(50);
     await click("다음 사진 묶음");
     await expect(root.locator(".tr-album-grid button")).toHaveCount(1);
-    await expect(root.locator(".tr-album-grid img")).toHaveAttribute("src",/assets\/13\/thumb/);
+    await expect(root.locator(".tr-album-grid img")).toHaveAttribute("src",/assets\/51\/thumb/);
     await click("이전 사진 묶음");
-    await expect(root.locator(".tr-album-grid button")).toHaveCount(12);
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(50);
     if (errors.length) throw Error(errors.join("\n"));
     if (!mapsKeyFile) expect(sdkRequests).toBe(0);
     console.log("여행 UI 통과 · 데스크톱/모바일, 수동 매핑, 대시보드, 지도·촬영 지점 필터, 날짜별 감성 앨범·페이지·뷰어");

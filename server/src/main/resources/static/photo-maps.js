@@ -46,8 +46,11 @@ const photoMaps = (() => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "photo-map-marker";
-    button.title = title;
-    button.setAttribute("aria-label", title);
+    overlay.setTitle = label => {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    };
+    overlay.setTitle(title);
     if (content) button.append(content);
     else button.classList.add("photo-map-dot");
     button.onclick = select;

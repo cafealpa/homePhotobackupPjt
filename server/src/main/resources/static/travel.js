@@ -92,6 +92,11 @@ const travel = (() => {
       tab.setAttribute("aria-pressed", String(current));
       nav.append(tab);
     }
+    if (mode === "album") {
+      const list = button("← 여행 목록", () => go("list"));
+      list.className = "tr-nav-list";
+      nav.append(list);
+    }
     root.prepend(nav);
   }
   function back() {
@@ -262,7 +267,7 @@ const travel = (() => {
       position.append(fallback);
     } catch (e) { if (token === dayEpoch) position.querySelector("p").textContent = e.message; }
   }
-  async function drawMap(canvas, pins, title, select) {
+  async function drawMap(canvas, pins, title, select, onMarker) {
     try { await photoMaps.load(); }
     catch (e) {
       if (canvas.isConnected) canvas.textContent = e.message;
@@ -273,10 +278,12 @@ const travel = (() => {
     if (!map || map.getDiv() !== canvas) map = photoMaps.create(canvas);
     photoMaps.fit(map, pins.map(pin => ({lat:pin.lat,lng:pin.lon})), 16);
     for (const pin of pins) {
-      markers.push(photoMaps.pin(map, {lat:pin.lat,lng:pin.lon}, title(pin), () => select(pin)));
+      const marker = photoMaps.pin(map, {lat:pin.lat,lng:pin.lon}, title(pin), () => select(pin));
+      markers.push(marker);
+      onMarker?.(pin, marker);
     }
     return map;
   }
-  return {root,esc,image,button,save,request,go,open,leave,canLeave,back,drawMap,clearMap,numDay,
+  return {root,esc,image,button,save,request,go,open,leave,canLeave,back,drawMap,clearMap,numDay,fromDay,
     markDirty:() => { dirty = true; }, token:() => epoch, refresh:() => open(route,true)};
 })();

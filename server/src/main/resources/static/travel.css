@@ -69,6 +69,11 @@
 .tr-dialog fieldset { border:0; min-width:0; }
 .tr-dialog .tr-fields { margin:12px 0; }
 .tr-view-nav { border-bottom:1px solid #383b42; padding-bottom:12px; }
+.tr-nav-list { margin-inline-start:auto; }
+.tr-day-controls { display:inline-flex; align-items:center; gap:4px; }
+#travel-view .tr-day-arrow { display:inline-grid; place-items:center; width:40px; height:40px; padding:0; }
+.tr-location-photos label { min-width:0; max-width:100%; }
+.tr-location-photos select { width:min(100%, 32ch); }
 .tr-atlas .tr-map { height:clamp(260px,52vh,560px); }
 .tr-atlas input, .tr-location-photos select, .tr-chapters select {
   color-scheme:dark; color:inherit; background:#22242a; border:1px solid #54575f;
