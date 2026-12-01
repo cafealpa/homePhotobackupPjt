@@ -66,7 +66,35 @@
 .tr-dialog::backdrop { background:#000a; }
 .tr-dialog fieldset { border:0; min-width:0; }
 .tr-dialog .tr-fields { margin:12px 0; }
+.tr-view-nav { border-bottom:1px solid #383b42; padding-bottom:12px; }
+.tr-atlas .tr-map { height:clamp(260px,52vh,560px); }
+.tr-atlas input, .tr-location-photos select, .tr-chapters select {
+  color-scheme:dark; color:inherit; background:#22242a; border:1px solid #54575f;
+  font:inherit; padding:6px; max-width:100%; border-radius:6px;
+}
+.tr-pager { margin-top:16px; justify-content:center; }
+.tr-album-cover {
+  display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr);
+  align-items:stretch; border-radius:14px; overflow:hidden; background:#2b2826;
+}
+.tr-album-cover > img { width:100%; height:clamp(200px,34vh,380px); object-fit:cover; }
+.tr-album-title { padding:clamp(20px,4vw,52px); align-self:center; }
+.tr-album-title:only-child { grid-column:1/-1; }
+.tr-album-title h2, #travel-view .tr-chapter h3 { font-family:Georgia,"Malgun Gothic",serif; }
+.tr-album-title p, .tr-chapter header p { margin:.4em 0; }
+.tr-chapter { padding:clamp(16px,3vw,36px); background:#242221; border-radius:12px; }
+.tr-chapter header { margin-bottom:18px; }
+.tr-album-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+#travel-view .tr-album-grid button { background:#eee8de; color:#363331; padding:7px; border:none; text-align:left; }
+.tr-album-grid img { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; }
+.tr-album-grid button:first-child { grid-column:span 2; grid-row:span 2; }
+.tr-album-grid button:only-child { grid-column:1/-1; }
+.tr-album-grid button:only-child img { object-fit:contain; max-height:55vh; background:#e3ddd3; }
+.tr-album-grid span { display:block; padding:5px 2px 0; font-variant-numeric:tabular-nums; }
 @media (max-width:768px) {
+  .tr-album-cover { grid-template-columns:minmax(0,1fr); }
+  .tr-album-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .tr-album-grid button:first-child { grid-row:auto; }
   .tr-columns, .tr-hero, .tr-fields { grid-template-columns:minmax(0,1fr); }
   .tr-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #layout:has(#travel-view:not(.hidden)) { grid-template-columns:minmax(0,1fr); }

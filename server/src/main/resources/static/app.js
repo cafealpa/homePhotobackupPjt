@@ -89,12 +89,12 @@ const MAX_THUMB_RETRIES = 40; // 최대 약 8분간 재시도
  * 그리드 썸네일 <img>. loading=lazy로 화면 근처만 요청하고, decoding=async로 디코딩이 스크롤을 막지 않게 한다.
  * priority "high"는 첫 화면 셀에만 — 브라우저의 동시 요청 한도(호스트당 6개) 안에서 보이는 것부터 채운다.
  */
-function thumbImg(assetId, alt, priority) {
+function thumbImg(assetId, alt, priority, size = 400) {
   const img = document.createElement("img");
   img.loading = "lazy";
   img.decoding = "async";
   if (priority) img.fetchPriority = priority;
-  const url = `/api/v1/assets/${assetId}/thumb?size=400`;
+  const url = `/api/v1/assets/${assetId}/thumb?size=${size}`;
   img.src = url;
   img.alt = alt || "";
   let attempts = 0;

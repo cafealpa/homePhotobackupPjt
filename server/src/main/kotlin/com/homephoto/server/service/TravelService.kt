@@ -193,8 +193,8 @@ class TravelService(private val assets: AssetQueryService) {
         members(id, day).ordered().limit(limit).offset(offset).map { it.toAssetDto() }
     }
 
-    fun pins(id: Long, day: String) = transaction {
-        checkDay(id, day)
+    fun pins(id: Long, day: String?) = transaction {
+        if (day == null) trip(id) else checkDay(id, day)
         members(id, day).adjustSelect { select(Assets.id, Assets.gpsLat, Assets.gpsLon) }.andWhere {
             (Assets.gpsLat.between(-90.0, 90.0)) and (Assets.gpsLon.between(-180.0, 180.0)) and
                 not((Assets.gpsLat eq 0.0) and (Assets.gpsLon eq 0.0))

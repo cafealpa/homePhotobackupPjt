@@ -54,6 +54,7 @@ async function run() {
     try {
       fixture.exec("PRAGMA busy_timeout=5000");
       fixture.prepare("UPDATE assets SET gps_lat=?, gps_lon=? WHERE id=?").run(35,139,1);
+      fixture.prepare("UPDATE assets SET gps_lat=?, gps_lon=? WHERE id=?").run(36,140,2);
     } finally { fixture.close(); }
     const invalid = await fetch(`${url}/api/v1/trips`, {method:"POST",
       headers:{"Content-Type":"application/json","X-Api-Key":key},
@@ -77,6 +78,11 @@ async function run() {
     await click("사진 검색");
     await expect(root.locator(".tr-save strong")).toContainText("2장 중 2장");
     await upload(3);
+    const latePhoto = new DatabaseSync(path.join(dir,"data","db","photos.db"));
+    try {
+      latePhoto.exec("PRAGMA busy_timeout=5000");
+      latePhoto.prepare("UPDATE assets SET gps_lat=?, gps_lon=? WHERE id=?").run(35,139,3);
+    } finally { latePhoto.close(); }
     await click("여행 만들기");
     await expect(root.locator(".tr-stats")).toContainText("2장");
     await expect.poll(async () => (await page.request.get(`${url}/api/v1/assets/1/thumb?size=1600`)).status(),
@@ -92,7 +98,30 @@ async function run() {
     await page.locator("#lb-close").click();
     await page.reload();
     await expect(root.locator("#tr-photos .tr-grid button")).toHaveCount(2);
+    await click("여행 지도");
+    await expect(root.getByRole("status")).toHaveText("GPS 사진 2장 · 촬영 좌표 2곳");
+    await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(2);
+    await root.locator(".leaflet-marker-icon").first().click();
+    await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(1);
+    await root.locator(".tr-location-results .tr-view-photo").click();
+    await expect(page.locator("#lightbox")).toBeVisible();
+    await page.locator("#lb-close").click();
+    await root.getByLabel("촬영 날짜").fill("2025-01-02");
+    await expect(root.getByRole("status")).toHaveText("위치 정보가 있는 여행 사진이 없어요.");
+    await click("전체 기간");
+    await page.reload();
+    await expect(root.getByRole("button",{name:"여행 지도",exact:true})).toHaveAttribute("aria-pressed","true");
+    await click("감성 앨범");
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(2);
+    await page.reload();
+    await expect(root.getByRole("button",{name:"감성 앨범",exact:true})).toHaveAttribute("aria-pressed","true");
+    await root.locator(".tr-album-grid button").first().click();
+    await page.locator("#lb-next").click();
+    await expect(page.locator("#lb-caption")).toContainText("120002");
+    await page.locator("#lb-close").click();
     await page.setViewportSize({width:390,height:844});
+    if (await root.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("모바일 앨범 너비 초과");
+    await click("대시보드");
     await click("사진 추가 · 제외");
     await click("미포함 사진 검색");
     await root.locator(".tr-columns section").last().locator(".tr-tile input").check();
@@ -113,6 +142,17 @@ async function run() {
     await dialog.getByLabel("메모",{exact:true}).fill("휴식");
     await dialog.getByRole("button",{name:"저장",exact:true}).click();
     await expect(root.locator("#tr-note")).toContainText("휴식");
+    await click("감성 앨범");
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(3);
+    await click("다음 날 기록");
+    await expect(root.locator(".tr-chapter")).toContainText("휴식");
+    await expect(root.locator(".tr-chapter")).toContainText("이날은 메모만 남겼어요.");
+    await click("여행 지도");
+    await expect(root.getByRole("status")).toHaveText("GPS 사진 3장 · 촬영 좌표 2곳");
+    await root.getByRole("combobox",{name:"촬영 지점"}).selectOption("35,139");
+    await expect(root.locator(".tr-location-results .tr-view-photo")).toHaveCount(2);
+    if (await root.evaluate(el => el.scrollWidth > el.clientWidth)) throw Error("모바일 지도 너비 초과");
+    await click("대시보드");
     await root.locator("#tr-events section").last().getByRole("button",{name:"＋ 등록"}).click();
     await dialog.getByLabel("숙소명").fill("테스트 숙소");
     await dialog.getByRole("button",{name:"저장",exact:true}).click();
@@ -136,6 +176,11 @@ async function run() {
     await click("변경 사항 저장");
     await expect(root.locator(".tr-hero img")).toHaveAttribute("src",/assets\/1\/thumb/);
     if (!(await page.request.get(`${url}/api/v1/assets/2/file`)).ok()) throw Error("제외한 원본 조회 실패");
+    await click("여행 지도");
+    await expect(root.getByRole("status")).toHaveText("GPS 사진 2장 · 촬영 좌표 1곳");
+    await click("감성 앨범");
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(2);
+    await expect(root.locator(".tr-album-grid img[src*='/assets/2/']")).toHaveCount(0);
     await click("← 여행 목록");
     await expect(root.getByRole("link",{name:/브라우저 여행/})).toContainText("사진 2장");
     // 48장 경계를 넘겨 페이지 밖 ID와 날짜별 체크박스가 같은 선택 집합을 사용하는지 확인한다.
@@ -158,8 +203,18 @@ async function run() {
     await click("여행 정보 편집");
     await click("이 여행 삭제");
     await expect(root.locator(".tr-trip")).toHaveCount(1);
+    const spreadTrip = await page.request.post(`${url}/api/v1/trips`, {data:{
+      info:{title:"여러 쪽 앨범",start:"2025-01-01",end:"2025-01-01"},photoIds:Array.from({length:13},(_,i)=>i+1)}});
+    if (!spreadTrip.ok()) throw Error("앨범 검증 여행 생성 실패");
+    await page.goto(`${url}/?trip=${(await spreadTrip.json()).id}/album`);
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(12);
+    await click("다음 사진 묶음");
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(1);
+    await expect(root.locator(".tr-album-grid img")).toHaveAttribute("src",/assets\/13\/thumb/);
+    await click("이전 사진 묶음");
+    await expect(root.locator(".tr-album-grid button")).toHaveCount(12);
     if (errors.length) throw Error(errors.join("\n"));
-    console.log("여행 UI 통과 · 데스크톱/모바일, 50장 페이지 선택, 수동 추가·제외, 원본 보존, GPS 마커·뷰어, 항공·숙박·메모, 대표 사진 및 여행 삭제");
+    console.log("여행 UI 통과 · 데스크톱/모바일, 수동 매핑, 대시보드, 지도·촬영 지점 필터, 날짜별 감성 앨범·페이지·뷰어");
   } finally {
     if (browser) await browser.close();
     if (server.exitCode === null) server.kill();

@@ -81,6 +81,22 @@ class TravelTest {
         }.statusCode.value())
     }
 
+    @Test fun `whole trip map includes only visible mapped coordinates across days`() {
+        val firstPin = photo(gps = 35.0 to 139.0)
+        val lastPin = photo(last, gps = 35.0 to 139.0)
+        val hidden = photo(gps = 34.0 to 138.0)
+        val invalid = photo(gps = 0.0 to 0.0)
+        val id = travel.create(CreateTrip(info, setOf(lastPin, firstPin, hidden, invalid)))
+        val foreign = photo(gps = 34.0 to 138.0)
+        travel.create(CreateTrip(info, setOf(foreign)))
+        transaction { Assets.update({ Assets.id eq hidden }) { it[deletedAt] = first } }
+        assertEquals(listOf(firstPin, lastPin), travel.pins(id, null).map { it.id })
+        assertEquals(listOf(lastPin), travel.pins(id, info.end).map { it.id })
+        travel.editPhotos(id, EditPhotos(0, remove = setOf(firstPin)))
+        assertEquals(listOf(lastPin), travel.pins(id, null).map { it.id })
+        assertFailsWith<ResponseStatusException> { travel.pins(-1, null) }
+    }
+
     @Test fun `deleting or excluding a shared photo only changes this trip`() {
         val shared = photo(gps = 35.0 to 139.0)
         val other = photo(last, gps = 0.0 to 0.0)

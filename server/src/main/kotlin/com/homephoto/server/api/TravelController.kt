@@ -37,7 +37,7 @@ class TravelController(private val travel: TravelService) {
     @GetMapping("/{id}/photos") fun day(@PathVariable id: Long, @RequestParam day: String,
         @RequestParam(defaultValue = "0") offset: Long, @RequestParam(defaultValue = "60") limit: Int) =
         travel.page(id, day, offset, limit)
-    @GetMapping("/{id}/pins") fun pins(@PathVariable id: Long, @RequestParam day: String) = travel.pins(id, day)
+    @GetMapping("/{id}/pins") fun pins(@PathVariable id: Long, @RequestParam(required = false) day: String?) = travel.pins(id, day)
     @PutMapping("/{id}/cover") fun cover(@PathVariable id: Long, @RequestBody body: EditCover) = travel.cover(id, body)
     @PutMapping("/{id}/notes/{day}") fun note(@PathVariable id: Long, @PathVariable day: String,
         @RequestBody body: EditNote) = travel.note(id, day, body)

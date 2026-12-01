@@ -47,7 +47,7 @@ const travel = (() => {
   async function open(next, keepDay = false) {
     leave(false);
     const token = epoch;
-    route = /^(list|new|\d+(\/(photos|info))?)$/.test(next) ? next : "list";
+    route = /^(list|new|\d+(\/(photos|info|map|album))?)$/.test(next) ? next : "list";
     setUrl(route);
     if (!keepDay) selectedDay = null;
     root.innerHTML = '<p role="status">여행 기록을 불러오는 중…</p>';
@@ -65,13 +65,30 @@ const travel = (() => {
         data = result;
         if (mode === "photos") travelEditor.photos(data);
         else if (mode === "info") travelEditor.info(data);
-        else dashboard();
+        else {
+          if (mode === "map") await travelViews.map(data);
+          else if (mode === "album") travelViews.album(data);
+          else dashboard();
+          if (token === epoch) addViewNav(id, mode);
+        }
       }
     } catch (e) {
       if (token !== epoch) return;
       root.innerHTML = `<p role="alert">${esc(e.message)}</p>`;
       root.append(button("다시 시도", () => open(route)), button("여행 목록", () => go("list")));
     }
+  }
+  function addViewNav(id, mode) {
+    const nav = document.createElement("nav");
+    nav.className = "tr-tools tr-view-nav";
+    nav.setAttribute("aria-label","여행 보기 방식");
+    for (const [suffix,label] of [["","대시보드"],["map","여행 지도"],["album","감성 앨범"]]) {
+      const current = suffix === (mode || "");
+      const tab = button(label, () => { if (!current) go(suffix ? `${id}/${suffix}` : id); });
+      tab.setAttribute("aria-pressed", String(current));
+      nav.append(tab);
+    }
+    root.prepend(nav);
   }
   function back() {
     if (route === "list") return false;
@@ -233,21 +250,7 @@ const travel = (() => {
       const canvas = document.createElement("div");
       canvas.className = "tr-map";
       position.append(canvas);
-      map = L.map(canvas, {scrollWheelZoom:false});
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom:19
-      }).addTo(map);
-      map.fitBounds(pins.map(pin => [pin.lat,pin.lon]), {padding:[22,22],maxZoom:16});
-      for (const pin of pins) {
-        const coords = [pin.lat,pin.lon];
-        const marker = L.marker(coords,{title:`여행 사진 ${pin.id}`}).addTo(map).on("click", () => viewPin(pin));
-        // Leaflet이 먼저 지도 전체에 포커스를 주면 스크롤 패널이 움직여 클릭이 핀 밖에서 끝날 수 있다.
-        marker.getElement().addEventListener("mousedown", e => {
-          e.stopPropagation();
-          e.preventDefault();
-          marker.getElement().focus({preventScroll:true});
-        });
-      }
+      drawMap(canvas, pins, pin => `여행 사진 ${pin.id}`, viewPin);
       const fallback = document.createElement("details");
       fallback.innerHTML = "<summary>좌표 목록으로 보기</summary>";
       fallback.ontoggle = () => {
@@ -257,6 +260,25 @@ const travel = (() => {
       position.append(fallback);
     } catch (e) { if (token === dayEpoch) position.querySelector("p").textContent = e.message; }
   }
-  return {root,esc,image,button,save,request,go,open,leave,canLeave,back,
+  function drawMap(canvas, pins, title, select) {
+    clearMap();
+    map = L.map(canvas, {scrollWheelZoom:false});
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom:19
+    }).addTo(map);
+    map.fitBounds(pins.map(pin => [pin.lat,pin.lon]), {padding:[22,22],maxZoom:16});
+    for (const pin of pins) {
+      const label = title(pin);
+      const marker = L.marker([pin.lat,pin.lon], {title:label, alt:label}).addTo(map).on("click", () => select(pin));
+      // 스크롤 패널 안에서 포커스 이동으로 핀 클릭이 빗나가는 것을 방지한다.
+      marker.getElement().addEventListener("mousedown", e => {
+        e.stopPropagation();
+        e.preventDefault();
+        marker.getElement().focus({preventScroll:true});
+      });
+    }
+    return map;
+  }
+  return {root,esc,image,button,save,request,go,open,leave,canLeave,back,drawMap,clearMap,numDay,
     markDirty:() => { dirty = true; }, token:() => epoch, refresh:() => open(route,true)};
 })();
