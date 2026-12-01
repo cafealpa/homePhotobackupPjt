@@ -35,13 +35,16 @@ const $ = (id) => document.getElementById(id);
 const matIcon = (name) => `<svg class="icon"><use href="#i-${name}"></use></svg>`;
 
 // ── API ───────────────────────────────────────────────
-async function api(path, options = {}) {
+async function api(path, options = {}, showReason = false) {
   const response = await fetch(path, { credentials: "same-origin", ...options });
   if (response.status === 401) {
     showLogin();
     throw new Error("unauthorized");
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const reason = showReason && await response.json().catch(() => null);
+    throw new Error(reason?.error || `HTTP ${response.status}`);
+  }
   return response;
 }
 
@@ -112,6 +115,10 @@ function thumbImg(assetId, alt, priority) {
 const VIEW_TITLES = { timeline: "사진", favorites: "즐겨찾기", people: "인물", albums: "앨범", devices: "기기별", map: "지도", trash: "휴지통", settings: "설정" };
 
 function switchView(view, options = {}) {
+  if (state.view === "travel") {
+    if (!travel.canLeave()) return;
+    travel.leave(view !== "travel");
+  }
   closePersonMergePanel(false);
   cancelMerge();
   cancelSelection();
@@ -137,12 +144,12 @@ function switchView(view, options = {}) {
       ? (state.albumName || "앨범")
       : view === "device"
         ? (state.deviceName || "기기")
-        : VIEW_TITLES[view];
+        : view === "travel" ? "여행" : VIEW_TITLES[view];
   $("person-merge-open").classList.toggle("hidden", view !== "person");
   $("back-btn").classList.toggle("hidden", view !== "person" && view !== "album" && view !== "device");
   $("select-btn").classList.toggle("hidden", view !== "timeline" && view !== "favorites");
   $("scrubber").classList.toggle("hidden", view !== "timeline");
-  const noGridView = view === "people" || view === "albums" || view === "devices" || view === "settings" || view === "map";
+  const noGridView = view === "people" || view === "albums" || view === "devices" || view === "settings" || view === "map" || view === "travel";
   $("grid-size").classList.toggle("hidden", noGridView); // 그리드가 없는 뷰엔 미적용
   $("group-by").classList.toggle("hidden", noGridView);
   $("bulk-release-people-btn").classList.toggle("hidden", view !== "people");
@@ -150,10 +157,20 @@ function switchView(view, options = {}) {
   $("empty").classList.add("hidden");
   $("settings-view").classList.toggle("hidden", view !== "settings");
   $("map-view").classList.toggle("hidden", view !== "map");
-  $("grid").classList.toggle("hidden", view === "settings" || view === "map");
+  $("grid").classList.toggle("hidden", view === "settings" || view === "map" || view === "travel");
+  $("travel-view").classList.toggle("hidden", view !== "travel");
   if (view !== "settings") stopImportPolling();
 
-  if (view === "settings") {
+  if (view === "travel") {
+    state.loadGen++;
+    state.items = [];
+    state.loading = false;
+    state.loadingNewer = false;
+    state.reachedEnd = true;
+    $("loading").classList.add("hidden");
+    $("status").textContent = "";
+    travel.open(options.route || "list");
+  } else if (view === "settings") {
     $("status").textContent = "";
     loadSettings();
     // 임포트는 서버에서 도는 작업이라, 다른 화면에 있다 돌아와도 진행 상황이 그대로 이어진다
@@ -2095,6 +2112,11 @@ async function deleteCurrent() {
   if (!ok) return;
   try {
     await api(`/api/v1/assets/${asset.id}`, { method: "DELETE" });
+    if (state.view === "travel") {
+      closeLightbox();
+      await travel.refresh();
+      return;
+    }
     state.items.splice(state.lightboxIndex, 1);
     rerenderGrid();
     if (state.items.length === 0) {
@@ -3073,6 +3095,7 @@ function handleBack() {
   if (state.view === "map" && state.mapBounds) { closeMapPanel(); return true; }
   if (state.view === "person") { switchView("people"); return true; }
   if (state.view === "album") { switchView("albums"); return true; }
+  if (state.view === "travel" && travel.back()) return true;
   if (state.view !== "timeline") { switchView("timeline"); return true; }
   return false;
 }
@@ -3296,7 +3319,9 @@ async function loadDevices() {
 
 function boot() {
   loadDevices();
-  switchView("timeline"); // 스크럽바는 타임라인 진입 시 만든다
+  const route = new URLSearchParams(location.search).get("trip");
+  if (route) switchView("travel", { route });
+  else switchView("timeline");
 }
 
 (async function init() {

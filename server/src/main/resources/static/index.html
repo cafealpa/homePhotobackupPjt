@@ -10,6 +10,7 @@
 <!-- ?v= 캐시버스터: 정적 파일을 고칠 때마다 값을 올려야 브라우저가 새로 받는다 -->
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="style.css?v=20261017-settings-width">
+<link rel="stylesheet" href="travel.css?v=1">
 </head>
 <body>
 
@@ -63,6 +64,7 @@
     <a href="/kidsnote.html" target="_blank" rel="noopener" class="nav-item" title="새 탭에서 열립니다"><svg class="icon"><use href="#i-folder"/></svg> 키즈노트<svg class="icon nav-ext" aria-label="새 탭에서 열림"><use href="#i-open-in-new"/></svg></a>
     <a href="#" data-view="map" class="nav-item"><svg class="icon"><use href="#i-map"/></svg> 지도</a>
     <a href="#" data-view="albums" class="nav-item"><svg class="icon"><use href="#i-folder"/></svg> 앨범</a>
+    <a href="?trip=list" data-view="travel" class="nav-item"><svg class="icon"><use href="#i-map"/></svg> 여행</a>
     <a href="#" data-view="devices" class="nav-item"><svg class="icon"><use href="#i-phone"/></svg> 기기별</a>
     <!-- data-view 없음: SPA 핸들러를 타지 않고 새 탭으로 연다 -->
     <a href="/dashboard.html" target="_blank" rel="noopener" class="nav-item nav-bottom" title="새 탭에서 열립니다"><svg class="icon"><use href="#i-dashboard"/></svg> 대시보드<svg class="icon nav-ext" aria-label="새 탭에서 열림"><use href="#i-open-in-new"/></svg></a>
@@ -467,6 +469,7 @@
     </section>
 
     <div id="top-sentinel"></div>
+    <section id="travel-view" class="hidden" aria-label="여행 아카이브"></section>
     <main id="grid"></main>
     <div id="sentinel"></div>
     <div id="loading" class="hidden">불러오는 중…</div>
@@ -566,6 +569,8 @@
 </div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="app.js?v=20261016-person-merge"></script>
+<script src="travel.js?v=1"></script>
+<script src="travel-editor.js?v=1"></script>
+<script src="app.js?v=20261201-travel"></script>
 </body>
 </html>

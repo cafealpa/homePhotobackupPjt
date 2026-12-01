@@ -95,6 +95,19 @@ class DatabaseMigrations {
             exec("CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id)")
             exec("INSERT INTO homephoto_schema_migrations(version) VALUES (10)")
         }
+        if (11 !in applied) {
+            SchemaUtils.create(Trips, TripPhotos, TripEvents, TripNotes)
+            // 기존 연결마다 SQLite FK 설정이 다를 수 있어 영구 삭제 정리는 트리거로도 보장한다.
+            exec("""CREATE TRIGGER IF NOT EXISTS trip_unlink AFTER DELETE ON trip_photos BEGIN
+                UPDATE trips SET cover_asset_id=NULL WHERE id=OLD.trip_id AND cover_asset_id=OLD.asset_id;
+                UPDATE trip_events SET asset_id=NULL WHERE trip_id=OLD.trip_id AND asset_id=OLD.asset_id;
+                END""")
+            exec("""CREATE TRIGGER IF NOT EXISTS trip_asset_delete BEFORE DELETE ON assets BEGIN
+                DELETE FROM trip_photos WHERE asset_id=OLD.id; END""")
+            exec("""CREATE TRIGGER IF NOT EXISTS trip_asset_purge AFTER UPDATE OF purged_at ON assets
+                WHEN NEW.purged_at IS NOT NULL BEGIN DELETE FROM trip_photos WHERE asset_id=NEW.id; END""")
+            exec("INSERT INTO homephoto_schema_migrations(version) VALUES (11)")
+        }
     }
 
     private fun Transaction.addColumnIfMissing(table: String, column: String, definition: String) {

@@ -61,7 +61,7 @@ class AssetQueryService {
     /** 집계에는 페이지 커서와 limit을 적용하지 않는다. */
     fun count(filter: AssetFilter): Long = transaction { filteredQuery(filter).count() }
 
-    private fun filteredQuery(filter: AssetFilter): Query = with(filter) {
+    internal fun filteredQuery(filter: AssetFilter): Query = with(filter) {
         var query = Assets.selectAll().where { Assets.deletedAt.isNull() and Assets.purgedAt.isNull() and Assets.sourceTag.isNull() }
         filter.mediaType?.let { type -> query = query.andWhere { Assets.mediaType eq type } }
         startDate?.let { date -> query = query.andWhere { Assets.takenAt greaterEq date.toString() } }
