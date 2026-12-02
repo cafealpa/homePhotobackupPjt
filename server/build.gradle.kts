@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "com.homephoto"
-version = "0.1.17"
+version = "0.1.18"
 
 springBoot {
     mainClass.set("com.homephoto.server.HomePhotoServerApplicationKt")
